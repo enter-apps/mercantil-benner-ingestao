@@ -37,7 +37,8 @@ def _bool(name: str, default: bool) -> bool:
 TZ = "America/Sao_Paulo"
 
 # -- Step 1: Benner -------------------------------------------------------------
-BENNER_TOKEN = os.environ.get("BENNER_TOKEN", "")
+# No Railway o token vem do secret "benner_token" do Control Room; localmente, do .env.
+BENNER_TOKEN = os.environ.get("BENNER_TOKEN") or os.environ.get("benner_token", "")
 BENNER_ENDPOINT = os.environ.get(
     "BENNER_ENDPOINT",
     "https://bancomercantil.bennercloud.com.br/juridico_ext/api/DATASOURCES/K_ENTER_PROCESSOS_ENTER_1",
