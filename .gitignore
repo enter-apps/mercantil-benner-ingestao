@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.pyc
+saida/
+data/
+.DS_Store
