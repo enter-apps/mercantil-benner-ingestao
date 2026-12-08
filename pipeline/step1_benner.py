@@ -9,6 +9,7 @@ Mesma logica do step1_benner_casos.py original; a diferenca e que devolve os
 registros em memoria em vez de salvar JSON/CSV em disco.
 """
 
+import hashlib
 import time
 
 import requests
@@ -190,6 +191,12 @@ def run() -> list:
         raise PipelineError(f"Nao foi possivel obter o token do Benner: {e}")
     if not token:
         raise PipelineError("Token do Benner ausente: defina BENNER_TOKEN (local) ou o secret benner_token no Control Room.")
+    token = token.strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    # Diagnostico seguro: tamanho + inicio do hash (nunca o valor) para comparar com o token que funciona.
+    origem = "variavel de ambiente" if config.BENNER_TOKEN else "secret do Control Room"
+    log(f"  Token do Benner obtido ({origem}): {len(token)} caracteres, sha256 {hashlib.sha256(token.encode()).hexdigest()[:10]}")
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         log(f"  Tentativa {attempt}/{MAX_ATTEMPTS}")
