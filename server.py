@@ -8,7 +8,7 @@ Ponto de entrada no Railway (servico "web").
 
 Rotas:
   GET  /             pagina de status
-  GET  /health       healthcheck (JSON)
+  GET  /health       healthcheck (JSON); /status/200 e o caminho padrao do Control Room
   GET  /runs/<id>    log completo de uma rodada (texto)
   POST /run          dispara uma rodada agora (?dry_run=1 para nao gravar)
 """
@@ -99,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/health":
+        if path in ("/health", "/status/200"):
             last = runner.HISTORY[0] if runner.HISTORY else None
             self._send(200, json.dumps({
                 "ok": True, "running": runner.is_running(),

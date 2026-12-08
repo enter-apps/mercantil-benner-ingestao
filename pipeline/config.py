@@ -37,8 +37,43 @@ def _bool(name: str, default: bool) -> bool:
 TZ = "America/Sao_Paulo"
 
 # -- Step 1: Benner -------------------------------------------------------------
-# No Railway o token vem do secret "benner_token" do Control Room; localmente, do .env.
+# Localmente o token vem do .env (BENNER_TOKEN). No Railway ele NAO fica em variavel
+# de ambiente: e um secret gerenciado do Control Room (alias "benner_token"), lido
+# sob demanda em get_benner_token() via BRAVEHEART_SECRETS_URL + BRAVEHEART_WORKLOAD_TOKEN.
 BENNER_TOKEN = os.environ.get("BENNER_TOKEN") or os.environ.get("benner_token", "")
+BENNER_SECRET_ALIAS = os.environ.get("BENNER_SECRET_ALIAS", "benner_token")
+BRAVEHEART_SECRETS_URL = os.environ.get("BRAVEHEART_SECRETS_URL", "")
+BRAVEHEART_WORKLOAD_TOKEN = os.environ.get("BRAVEHEART_WORKLOAD_TOKEN", "")
+
+
+def get_benner_token() -> str:
+    """Devolve o token do Benner: .env/variavel se existir, senao o secret gerenciado."""
+    if BENNER_TOKEN:
+        return BENNER_TOKEN
+    if not (BRAVEHEART_SECRETS_URL and BRAVEHEART_WORKLOAD_TOKEN):
+        return ""
+
+    import time
+    import requests
+
+    url = BRAVEHEART_SECRETS_URL.rstrip("/") + "/runtime/v1/credentials:acquire"
+    for _ in range(4):
+        r = requests.post(
+            url,
+            headers={"Authorization": "Bearer " + BRAVEHEART_WORKLOAD_TOKEN},
+            json={"binding": BENNER_SECRET_ALIAS},
+            timeout=10,
+            allow_redirects=False,
+        )
+        if r.status_code == 202:  # setup em andamento
+            time.sleep(min(int(r.headers.get("Retry-After", "5") or 5), 30))
+            continue
+        if r.status_code != 200:
+            # nunca logar o corpo: pode conter o valor do secret
+            raise RuntimeError(f"Secret '{BENNER_SECRET_ALIAS}': o Control Room respondeu {r.status_code}")
+        data = r.json().get("data") or {}
+        return data.get("value") or data.get("token") or ""
+    raise RuntimeError(f"Secret '{BENNER_SECRET_ALIAS}': ainda em preparacao (202) apos varias tentativas")
 BENNER_ENDPOINT = os.environ.get(
     "BENNER_ENDPOINT",
     "https://bancomercantil.bennercloud.com.br/juridico_ext/api/DATASOURCES/K_ENTER_PROCESSOS_ENTER_1",

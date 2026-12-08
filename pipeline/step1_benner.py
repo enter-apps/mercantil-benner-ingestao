@@ -22,9 +22,9 @@ MAX_ATTEMPTS = 5
 RETRY_WAIT = 10  # segundos entre tentativas
 
 
-def fetch_page(start_index: int, count: int):
+def fetch_page(token: str, start_index: int, count: int):
     headers = {
-        "Authorization": f"Bearer {config.BENNER_TOKEN}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/json",
     }
     params = {"startIndex": start_index, "count": count}
@@ -45,13 +45,13 @@ def extract_records(data):
     return []
 
 
-def fetch_all():
+def fetch_all(token: str):
     all_records = []
     start_index = 0
     log("  Buscando dados do Benner...")
 
     while True:
-        data = fetch_page(start_index, PAGE_SIZE)
+        data = fetch_page(token, start_index, PAGE_SIZE)
         page_records = extract_records(data)
 
         if not page_records:
@@ -184,13 +184,17 @@ def process_records(result: list):
 
 def run() -> list:
     """Puxa e processa, repetindo enquanto houver duplicados. Devolve os registros."""
-    if not config.BENNER_TOKEN:
-        raise PipelineError("BENNER_TOKEN nao definido.")
+    try:
+        token = config.get_benner_token()
+    except Exception as e:
+        raise PipelineError(f"Nao foi possivel obter o token do Benner: {e}")
+    if not token:
+        raise PipelineError("Token do Benner ausente: defina BENNER_TOKEN (local) ou o secret benner_token no Control Room.")
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         log(f"  Tentativa {attempt}/{MAX_ATTEMPTS}")
         try:
-            result = fetch_all()
+            result = fetch_all(token)
         except requests.exceptions.ConnectionError as e:
             raise PipelineError(f"Benner: falha de conexao ({e}).")
         except requests.exceptions.Timeout:
