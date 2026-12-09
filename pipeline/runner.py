@@ -5,6 +5,9 @@ Entre um step e outro os dados passam por um round-trip em CSV em memoria,
 reproduzindo exatamente o que o pipeline antigo fazia ao salvar e reler os
 arquivos de cada pasta "Step N". Isso mantem os tipos identicos e evita que
 o diff do Step 3 enxergue mudancas que nao existem.
+
+Cada rodada e registrada para auditoria (pipeline/audit.py): log completo,
+resumo e a lista de processos que mudaram, em tabelas do ai_deployment.
 """
 
 import io
@@ -20,13 +23,13 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from . import PipelineError, config, sources, step1_benner, step2_joins, step3_lake
+from . import PipelineError, audit, config, sources, step1_benner, step2_joins, step3_lake
 from .log import capture, log, now
 
 MAX_TRIES_STEP3 = 3  # so para erro de conexao com o banco
 
 _run_lock = threading.Lock()
-HISTORY: deque = deque(maxlen=50)
+HISTORY: deque = deque(maxlen=50)  # rodadas deste processo (usado se a auditoria estiver desligada)
 _counter = 0
 
 
@@ -86,18 +89,23 @@ def run_pipeline(trigger: str = "manual", dry_run: bool = False, skip_lake: bool
         log("Ja existe uma rodada em andamento -- ignorando este disparo.")
         return {"status": "ignorada", "motivo": "rodada em andamento"}
 
-    _counter += 1
+    inicio = now().isoformat(timespec="seconds")
+    db_id = audit.start_run(trigger, dry_run, inicio)
+    if db_id is None:
+        _counter += 1
     run = {
-        "id": _counter, "trigger": trigger, "dry_run": dry_run,
-        "inicio": now().isoformat(timespec="seconds"), "fim": None,
+        "id": db_id if db_id is not None else _counter, "db": db_id is not None,
+        "trigger": trigger, "dry_run": dry_run,
+        "inicio": inicio, "fim": None,
         "status": "rodando", "resumo": {}, "erro": None, "log": [],
     }
     HISTORY.appendleft(run)
     t0 = time.monotonic()
+    delta_rows = []
     try:
         with capture() as lines:
             run["log"] = lines
-            log(f"Iniciando pipeline ({trigger}) | fonte Enter: {sources.backend_name()}")
+            log(f"Iniciando pipeline #{run['id']} ({trigger}{', dry-run' if dry_run else ''}) | fonte Enter: {sources.backend_name()}")
             try:
                 records = _step(1, "Consulta Benner", step1_benner.run)
                 step1_count = len(records)
@@ -122,8 +130,10 @@ def run_pipeline(trigger: str = "manual", dry_run: bool = False, skip_lake: bool
                 else:
                     res = _step(3, "Escrita no ai_deployment",
                                 lambda: _step3_with_retry(df21, step1_count, dry_run))
+                    delta_rows = res.pop("delta_rows", [])
                     run["resumo"].update(res)
 
+                audit.save_delta(run["id"] if run["db"] else None, delta_rows)
                 run["status"] = "ok"
                 log("Pipeline concluido com sucesso.")
             except Exception as e:
@@ -142,6 +152,7 @@ def run_pipeline(trigger: str = "manual", dry_run: bool = False, skip_lake: bool
     finally:
         run["fim"] = now().isoformat(timespec="seconds")
         run["duracao_s"] = round(time.monotonic() - t0)
+        audit.finish_run(run)
         _run_lock.release()
     return run
 

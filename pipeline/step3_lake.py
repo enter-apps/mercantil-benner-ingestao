@@ -113,7 +113,15 @@ def compute_delta(df: pd.DataFrame, df_cur: pd.DataFrame, key_col: str = config.
         "novas": novas, "alteradas": alteradas, "sumidas": sumidas,
         "full": frac > FULL_LOAD_THRESHOLD, "empty": False, "frac": frac,
         "colunas_alteradas": por_coluna.to_dict(), "exemplos": exemplos,
+        "colunas_por_caso": _colunas_por_caso(diff),
     }
+
+
+def _colunas_por_caso(diff: pd.DataFrame) -> dict:
+    """{numerodistribuicao: 'col_a,col_b'} so para as linhas alteradas (auditoria)."""
+    sub = diff[diff.any(axis=1)]
+    cols = list(sub.columns)
+    return {k: ",".join(c for c, f in zip(cols, flags) if f) for k, flags in zip(sub.index, sub.to_numpy())}
 
 
 # -- Banco ----------------------------------------------------------------------------
@@ -300,7 +308,14 @@ def sync(df: pd.DataFrame, step1_count: int, dry_run: bool = False) -> dict:
     )
     _save_audit(f"delta_{ts:%Y%m%d_%H%M%S}.csv", delta_log)
 
+    por_caso = d.get("colunas_por_caso", {})
+    delta_rows = (
+        [(k, "INSERIDA", "") for k in sorted(novas)]
+        + [(k, "ALTERADA", por_caso.get(k, "")) for k in sorted(alteradas)]
+        + [(k, "DELETADA", "") for k in sorted(sumidas)]
+    )
     return {
+        "delta_rows": delta_rows,
         "tabela": fq,
         "linhas_finais": final_count,
         "novas": len(novas),

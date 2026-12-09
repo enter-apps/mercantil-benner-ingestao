@@ -10,18 +10,21 @@ Rotas:
   GET  /               pagina de status
   GET  /health         healthcheck (JSON); /status/200 e o caminho padrao do Control Room
   GET  /runs/<id>      detalhe de uma rodada (log)
-  GET  /runs/<id>.txt  log puro em texto
+  GET  /runs/<id>.txt  log puro em texto (download)
+  GET  /runs/<id>/delta.csv  processos inseridos/alterados/removidos na rodada (download)
   POST /run            dispara uma rodada agora (?dry_run=1 para nao gravar)
 """
 
+import csv
 import html
+import io
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from pipeline import config, runner, schedule
+from pipeline import audit, config, runner, schedule
 from pipeline.log import now
 from pipeline.sources import backend_name
 
@@ -30,6 +33,7 @@ _started_at = now()
 
 
 def scheduler_loop() -> None:
+    audit.mark_interrupted()
     if config.RUN_ON_START:
         runner.run_pipeline(trigger="startup")
     while True:
@@ -124,6 +128,12 @@ tr.err td.msg{color:var(--err)}
 .pill.erro{background:var(--err-bg);color:var(--err)}
 .pill.rodando{background:var(--run-bg);color:var(--accent-ink)}
 .pill.dry{background:var(--bg-2);color:var(--fg-2);font-weight:500}
+.pill.interrompida{background:var(--bg-2);color:var(--fg-2)}
+td.aud a{color:var(--fg-2);text-decoration:none;border-bottom:1px solid var(--line);margin-right:10px;white-space:nowrap}
+td.aud a:hover{color:var(--fg);border-color:var(--fg-2)}
+.note{font-size:13px;color:var(--mute);margin:0}
+.dtbl td{padding:8px 14px 8px 0;font-size:13px}
+.dtbl td.cols{color:var(--fg-2);overflow-wrap:anywhere}
 .empty{padding:28px 0;color:var(--mute);border-bottom:1px solid var(--line)}
 .alert{border:1px solid var(--line);border-left:4px solid var(--err);background:var(--err-bg);border-radius:12px;padding:14px 18px;color:var(--fg)}
 .alert b{display:block;margin-bottom:2px}
@@ -138,7 +148,7 @@ footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);font-si
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
 
-PILL_LABEL = {"ok": "Concluída", "erro": "Erro", "rodando": "Rodando"}
+PILL_LABEL = {"ok": "Concluída", "erro": "Erro", "rodando": "Rodando", "interrompida": "Interrompida"}
 TRIGGER_LABEL = {"agendado": "Agendada", "manual": "Manual", "cli": "Terminal", "startup": "Ao iniciar"}
 
 
@@ -184,8 +194,13 @@ def _status_pill(r) -> str:
     return out
 
 
+def _runs_for_page():
+    runs = audit.list_runs(50)
+    return (runs, True) if runs is not None else (list(runner.HISTORY), False)
+
+
 def _render_index() -> str:
-    runs = list(runner.HISTORY)
+    runs, persistente = _runs_for_page()
     running = runner.is_running()
     nxt = _next_run["at"]
     last = runs[0] if runs else None
@@ -227,7 +242,7 @@ def _render_index() -> str:
     rows = []
     for r in runs:
         rs = r.get("resumo", {})
-        if r["status"] == "erro":
+        if r["status"] in ("erro", "interrompida"):
             msg = html.escape(r["erro"] or "")
         elif "novas" in rs:
             msg = (f"{_n(rs['novas'])} novas · {_n(rs['alteradas'])} alteradas · {_n(rs['deletadas'])} removidas"
@@ -240,11 +255,23 @@ def _render_index() -> str:
             f'<tr class="{r["status"]}"><td class="id"><a href="/runs/{r["id"]}">#{r["id"]}</a></td>'
             f'<td class="num">{_fmt_dt(r["inicio"])}</td><td>{TRIGGER_LABEL.get(r["trigger"], r["trigger"])}</td>'
             f'<td>{_status_pill(r)}</td><td class="num">{_fmt_dur(r.get("duracao_s"))}</td>'
-            f'<td class="msg">{msg}</td></tr>'
+            f'<td class="msg">{msg}</td>'
+            f'<td class="aud"><a href="/runs/{r["id"]}">Ver</a><a href="/runs/{r["id"]}.txt">Log</a>'
+            + (f'<a href="/runs/{r["id"]}/delta.csv">Delta</a>' if persistente else "")
+            + '</td></tr>'
         )
     table = (f'<div class="tbl-wrap"><table><thead><tr><th>#</th><th>Início</th><th>Disparo</th><th>Status</th>'
-             f'<th>Duração</th><th>Resultado</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
-             if rows else '<div class="empty">Nenhuma rodada desde o último deploy. O histórico zera a cada nova versão publicada.</div>')
+             f'<th>Duração</th><th>Resultado</th><th>Auditoria</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+             if rows else '<div class="empty">Nenhuma rodada registrada ainda.</div>')
+    runs_t, delta_t = audit.table_names()
+    if persistente:
+        total = audit.count_runs()
+        nota = (f'<p class="note">Mostrando as últimas {len(runs)} de {_n(total) if total is not None else "-"} rodadas. '
+                f'Todas ficam guardadas em <code>{html.escape(runs_t)}</code> (log e resumo) e '
+                f'<code>{html.escape(delta_t)}</code> (processos que mudaram), consultáveis no Metabase.</p>')
+    else:
+        nota = (f'<p class="note">Auditoria persistente indisponível ({html.escape(audit.motivo_indisponivel() or "sem acesso ao banco")}). '
+                'O histórico abaixo é só desta execução do serviço e zera a cada deploy.</p>')
 
     dis = " disabled" if running else ""
     body = f"""<div class="hero"><div><span class="label">Rotina de ingestão</span>
@@ -257,11 +284,11 @@ def _render_index() -> str:
 {cards}
 {('<section>' + alert + '</section>') if alert else ''}
 {kpis}
-<section><div><span class="label">Histórico</span></div>{table}</section>"""
+<section><div><span class="label">Histórico e auditoria</span></div>{nota}{table}</section>"""
     return _page("Mercantil · Ingestão Benner", body, refresh=running)
 
 
-def _render_run(run) -> str:
+def _render_run(run, delta_rows=None) -> str:
     lines = []
     for ln in run["log"]:
         e = html.escape(ln)
@@ -276,14 +303,33 @@ def _render_run(run) -> str:
     resumo = "".join(f'<div class="kpi"><span class="v" style="font-size:30px">{_n(rs[k])}</span><h4>{t}</h4></div>'
                      for k, t in labels if k in rs)
     erro = (f'<div class="alert"><b>Erro</b>{html.escape(run["erro"])}</div>' if run.get("erro") else "")
+    delta_btn = (f'<a class="btn solid" href="/runs/{run["id"]}/delta.csv">Baixar delta (.csv)</a>' if run.get("db") else "")
+    delta_html = ""
+    if delta_rows:
+        cont = {}
+        for _, a, _ in delta_rows:
+            cont[a] = cont.get(a, 0) + 1
+        resumo_d = " · ".join(f"{_n(v)} {k.lower()}s" for k, v in cont.items())
+        linhas = "".join(
+            f'<tr><td class="num">{html.escape(k)}</td><td>{html.escape(a.title())}</td>'
+            f'<td class="cols">{html.escape(c.replace(",", ", "))}</td></tr>'
+            for k, a, c in delta_rows[:300])
+        mais = (f'<p class="note">Mostrando 300 de {_n(len(delta_rows))}. O arquivo .csv traz todos.</p>'
+                if len(delta_rows) > 300 else "")
+        titulo = "Processos que mudaram" + (" (simulação, nada foi gravado)" if run.get("dry_run") else "")
+        delta_html = (f'<section><div><span class="label">{titulo}</span>'
+                      f'<p class="sub" style="margin-top:8px">{resumo_d}</p></div>'
+                      f'<div class="tbl-wrap"><table class="dtbl"><thead><tr><th>Processo</th><th>Ação</th>'
+                      f'<th>Colunas alteradas</th></tr></thead><tbody>{linhas}</tbody></table></div>{mais}</section>')
     body = f"""<div class="hero" style="padding-bottom:24px"><div><span class="label"><a href="/" style="color:inherit;text-decoration:none">&larr; Histórico</a></span>
  <h1 style="margin-top:14px">Rodada #{run['id']}<span class="dotend"></span></h1></div>
- <div class="actions"><a class="btn" href="/runs/{run['id']}.txt">Log em texto</a></div></div>
+ <div class="actions"><a class="btn" href="/runs/{run['id']}.txt">Baixar log (.txt)</a>{delta_btn}</div></div>
 <div class="meta"><span>{_status_pill(run)}</span><span><b>Disparo</b>{TRIGGER_LABEL.get(run['trigger'], run['trigger'])}</span>
 <span><b>Início</b>{_fmt_dt(run['inicio'])}</span><span><b>Fim</b>{_fmt_dt(run.get('fim'))}</span><span><b>Duração</b>{_fmt_dur(run.get('duracao_s'))}</span></div>
 {('<section>' + erro + '</section>') if erro else ''}
 {('<section><div class="kpis" style="grid-template-columns:repeat(6,minmax(0,1fr))">' + resumo + '</div></section>') if resumo else ''}
-<section><div class="log">{chr(10).join(lines) or 'Sem linhas de log.'}</div></section>"""
+{delta_html}
+<section><div><span class="label">Log</span></div><div class="log">{chr(10).join(lines) or 'Sem linhas de log.'}</div></section>"""
     return _page(f"Rodada #{run['id']} · Mercantil", body, refresh=run["status"] == "rodando")
 
 
@@ -298,7 +344,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _find_run(self, rid: int):
-        return next((r for r in runner.HISTORY if r["id"] == rid), None)
+        # rodada em andamento neste processo tem o log ao vivo; o resto vem da auditoria
+        live = next((r for r in runner.HISTORY if r["id"] == rid and r["status"] == "rodando"), None)
+        return live or audit.get_run(rid) or next((r for r in runner.HISTORY if r["id"] == rid), None)
+
+    def _download(self, body: str, filename: str, ctype: str) -> None:
+        data = body.encode("utf-8-sig" if ctype.startswith("text/csv") else "utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -310,6 +368,16 @@ class Handler(BaseHTTPRequestHandler):
             }), "application/json")
         elif path == "/":
             self._send(200, _render_index())
+        elif path.startswith("/runs/") and path.endswith("/delta.csv"):
+            try:
+                rid = int(path.split("/")[2])
+            except ValueError:
+                return self._send(404, "not found", "text/plain")
+            buf = io.StringIO()
+            w = csv.writer(buf, delimiter=";")
+            w.writerow(["numerodistribuicao", "acao", "colunas_alteradas"])
+            w.writerows(audit.get_delta(rid))
+            self._download(buf.getvalue(), f"mercantil_delta_rodada_{rid}.csv", "text/csv; charset=utf-8")
         elif path.startswith("/runs/"):
             tail = path.rsplit("/", 1)[1]
             as_text = tail.endswith(".txt")
@@ -320,10 +388,11 @@ class Handler(BaseHTTPRequestHandler):
             run = self._find_run(rid)
             if not run:
                 return self._send(404, _page("Rodada não encontrada", '<div class="hero"><div><h1>Rodada não encontrada<span class="dotend"></span></h1>'
-                                  '<p>O histórico zera a cada deploy. <a href="/">Voltar</a></p></div></div>'))
+                                  '<p><a href="/">Voltar ao histórico</a></p></div></div>'))
             if as_text:
-                return self._send(200, "\n".join(run["log"]), "text/plain; charset=utf-8")
-            self._send(200, _render_run(run))
+                return self._download("\n".join(run["log"]), f"mercantil_log_rodada_{rid}.txt", "text/plain; charset=utf-8")
+            delta = audit.get_delta(rid) if run.get("db") and run["status"] != "rodando" else None
+            self._send(200, _render_run(run, delta))
         else:
             self._send(404, "not found", "text/plain")
 
