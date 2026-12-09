@@ -98,11 +98,21 @@ def compute_delta(df: pd.DataFrame, df_cur: pd.DataFrame, key_col: str = config.
     comuns = keys_new & keys_cur
     a = cn.loc[sorted(comuns), compare_cols]
     b = cc.loc[sorted(comuns), compare_cols]
-    alteradas = set(a.index[(a != b).any(axis=1)])
+    diff = (a != b)
+    alteradas = set(a.index[diff.any(axis=1)])
     frac = (len(novas) + len(alteradas) + len(sumidas)) / max(len(keys_new), 1)
+
+    # Diagnostico: quais colunas mais mudaram, com um exemplo antes/depois de cada.
+    por_coluna = diff.sum()
+    por_coluna = por_coluna[por_coluna > 0].sort_values(ascending=False)
+    exemplos = {}
+    for col in por_coluna.index[:8]:
+        k = diff.index[diff[col]][0]
+        exemplos[col] = (k, b.at[k, col], a.at[k, col])  # (chave, lake, novo)
     return {
         "novas": novas, "alteradas": alteradas, "sumidas": sumidas,
         "full": frac > FULL_LOAD_THRESHOLD, "empty": False, "frac": frac,
+        "colunas_alteradas": por_coluna.to_dict(), "exemplos": exemplos,
     }
 
 
@@ -232,6 +242,9 @@ def sync(df: pd.DataFrame, step1_count: int, dry_run: bool = False) -> dict:
         else:
             log(f"  Diff: novas={len(novas)} | alteradas={len(alteradas)} | sumidas={len(sumidas)} "
                 f"| frac_mudanca={d['frac']:.1%}" + (" -> CARGA CHEIA" if full else ""))
+            for col, n in list(d.get("colunas_alteradas", {}).items())[:8]:
+                k, antes, depois = d["exemplos"][col]
+                log(f"    coluna {col}: {n} linhas | ex. {k}: lake={antes!r} -> novo={depois!r}")
 
         # Validacao antes de escrever
         expected_final = len(df_cur) - len(sumidas) + len(novas)
