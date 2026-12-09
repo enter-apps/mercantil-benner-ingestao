@@ -133,6 +133,13 @@ tr.err td.msg{color:var(--err)}
 td.aud a{color:var(--fg-2);text-decoration:none;border-bottom:1px solid var(--line);margin-right:10px;white-space:nowrap}
 td.aud a:hover{color:var(--fg);border-color:var(--fg-2)}
 .note{font-size:13px;color:var(--mute);margin:0}
+.tables{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.tcard{border:1px solid var(--line);border-radius:16px;padding:18px 20px;display:grid;gap:8px;align-content:start;min-width:0}
+.tcard.main{border-color:var(--fg)}
+.tcard code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:var(--bg-2);border-radius:6px;padding:4px 8px;overflow-wrap:anywhere;color:var(--fg);user-select:all}
+.tcard b{font-size:12px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+.tcard p{margin:0;font-size:14px;color:var(--fg-2)}
+@media (max-width:860px){.tables{grid-template-columns:1fr}}
 .dtbl td{padding:8px 14px 8px 0;font-size:13px}
 .dtbl td.cols{color:var(--fg-2);overflow-wrap:anywhere}
 .empty{padding:28px 0;color:var(--mute);border-bottom:1px solid var(--line)}
@@ -199,6 +206,28 @@ def _status_pill(r) -> str:
 def _runs_for_page():
     runs = audit.list_runs(config.AUDIT_KEEP_RUNS)
     return (runs, True) if runs is not None else (list(runner.HISTORY), False)
+
+
+def _tables_section(last_ok) -> str:
+    """As tabelas que a rotina escreve no ai_deployment, para saber onde consultar."""
+    principal = f"{config.LAKE_SCHEMA}.{config.LAKE_TABLE}"
+    runs_t, delta_t = audit.table_names()
+    linhas = _n(last_ok["resumo"]["linhas_finais"]) if last_ok and "linhas_finais" in last_ok.get("resumo", {}) else None
+    cards = [
+        ("main", "Dados", principal,
+         "A carteira do Benner cruzada com casos e tarefas da Enter: uma linha por processo. É a base dos painéis."
+         + (f" Hoje com {linhas} linhas." if linhas else "")),
+        ("", "Auditoria · rodadas", runs_t,
+         f"Uma linha por rodada: início, fim, status, resumo e log completo. Guarda as últimas {config.AUDIT_KEEP_RUNS}."),
+        ("", "Auditoria · mudanças", delta_t,
+         "Uma linha por processo inserido, alterado ou removido em cada rodada, com as colunas que mudaram."),
+    ]
+    html_cards = "".join(
+        f'<div class="tcard {cls}"><b>{html.escape(rot)}</b><code>{html.escape(nome)}</code><p>{html.escape(desc)}</p></div>'
+        for cls, rot, nome, desc in cards)
+    return (f'<section><div><span class="label">Onde ficam os dados</span>'
+            f'<p class="sub" style="margin-top:8px">Tabelas que esta rotina escreve no banco talisman-prod, consultáveis no Metabase.</p></div>'
+            f'<div class="tables">{html_cards}</div></section>')
 
 
 def _render_index() -> str:
@@ -268,9 +297,8 @@ def _render_index() -> str:
     runs_t, delta_t = audit.table_names()
     if persistente:
         total = audit.count_runs()
-        nota = (f'<p class="note">Mostrando as últimas {len(runs)} de {_n(total) if total is not None else "-"} rodadas. '
-                f'Todas ficam guardadas em <code>{html.escape(runs_t)}</code> (log e resumo) e '
-                f'<code>{html.escape(delta_t)}</code> (processos que mudaram), consultáveis no Metabase.</p>')
+        nota = (f'<p class="note">Mostrando as últimas {len(runs)} de {_n(total) if total is not None else "-"} rodadas guardadas. '
+                f'Mais antigas que as últimas {config.AUDIT_KEEP_RUNS} são apagadas.</p>')
     else:
         nota = (f'<p class="note">Auditoria persistente indisponível ({html.escape(audit.motivo_indisponivel() or "sem acesso ao banco")}). '
                 'O histórico abaixo é só desta execução do serviço e zera a cada deploy.</p>')
@@ -286,6 +314,7 @@ def _render_index() -> str:
 {cards}
 {('<section>' + alert + '</section>') if alert else ''}
 {kpis}
+{_tables_section(last_ok)}
 <section><div><span class="label">Histórico e auditoria</span></div>{nota}{table}</section>"""
     return _page("Mercantil · Ingestão Benner", body, refresh=running)
 
