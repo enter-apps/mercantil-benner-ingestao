@@ -9,10 +9,12 @@ Mesma logica do step1_benner_casos.py original; a diferenca e que devolve os
 registros em memoria em vez de salvar JSON/CSV em disco.
 """
 
+import base64
 import hashlib
 import time
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from . import PipelineError, config
 from .log import log
@@ -23,15 +25,50 @@ MAX_ATTEMPTS = 5
 RETRY_WAIT = 10  # segundos entre tentativas
 
 
+class _ProxyAuthAdapter(HTTPAdapter):
+    """Envia a credencial do proxy do Control Room como no exemplo oficial:
+    Proxy-Authorization: Basic base64(HTTP_PROXY_CREDENTIALS)."""
+
+    def proxy_headers(self, proxy):
+        cred = base64.b64encode(config.HTTP_PROXY_CREDENTIALS.encode()).decode()
+        return {"Proxy-Authorization": "Basic " + cred}
+
+
+def _session() -> requests.Session:
+    """Sessao HTTP so para o Benner. Usa o proxy apenas aqui: token do Control Room
+    e bancos da Enter continuam saindo direto, como o guia do proxy recomenda."""
+    s = requests.Session()
+    s.trust_env = False  # ignora HTTP(S)_PROXY genericos do ambiente
+    if config.HTTPS_PROXY_URL:
+        s.proxies = {"https": config.HTTPS_PROXY_URL, "http": config.HTTPS_PROXY_URL}
+        if config.HTTP_PROXY_CREDENTIALS:
+            s.mount("https://", _ProxyAuthAdapter())
+            s.mount("http://", _ProxyAuthAdapter())
+    return s
+
+
+_SESSION = None
+
+
 def fetch_page(token: str, start_index: int, count: int):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
     }
     params = {"startIndex": start_index, "count": count}
-    response = requests.get(config.BENNER_ENDPOINT, headers=headers, params=params, timeout=TIMEOUT)
-    if response.status_code == 401:
-        raise PipelineError("Benner: token invalido ou expirado (401).")
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = _session()
+    response = _SESSION.get(config.BENNER_ENDPOINT, headers=headers, params=params, timeout=TIMEOUT)
+    if response.status_code in (401, 403):
+        # Mensagem e cabecalhos de autenticacao devolvidos pelo Benner (nao contem o token):
+        # ajudam a distinguir token invalido de bloqueio por IP/origem.
+        motivo = " ".join((response.text or "").split())[:300]
+        www = response.headers.get("WWW-Authenticate", "")
+        raise PipelineError(
+            f"Benner recusou a chamada ({response.status_code}). Resposta: {motivo or '(vazia)'}"
+            + (f" | WWW-Authenticate: {www[:200]}" if www else "")
+        )
     response.raise_for_status()
     return response.json()
 
@@ -49,7 +86,7 @@ def extract_records(data):
 def fetch_all(token: str):
     all_records = []
     start_index = 0
-    log("  Buscando dados do Benner...")
+    log("  Buscando dados do Benner" + (" (via proxy HTTPS do Control Room)..." if config.HTTPS_PROXY_URL else "..."))
 
     while True:
         data = fetch_page(token, start_index, PAGE_SIZE)
@@ -202,6 +239,8 @@ def run() -> list:
         log(f"  Tentativa {attempt}/{MAX_ATTEMPTS}")
         try:
             result = fetch_all(token)
+        except requests.exceptions.ProxyError as e:
+            raise PipelineError(f"Benner: falha no proxy HTTPS do Control Room ({e}).")
         except requests.exceptions.ConnectionError as e:
             raise PipelineError(f"Benner: falha de conexao ({e}).")
         except requests.exceptions.Timeout:

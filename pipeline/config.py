@@ -42,6 +42,13 @@ TZ = "America/Sao_Paulo"
 # sob demanda em get_benner_token() via BRAVEHEART_SECRETS_URL + BRAVEHEART_WORKLOAD_TOKEN.
 BENNER_TOKEN = os.environ.get("BENNER_TOKEN") or os.environ.get("benner_token", "")
 BENNER_SECRET_ALIAS = os.environ.get("BENNER_SECRET_ALIAS", "benner_token")
+# Proxy de saida para o Benner (opcional). O Benner do Mercantil recusa chamadas que saem
+# do Railway (EUA) e aceita as que saem da rede da Enter no Brasil; o projeto
+# Control Room oferece um proxy HTTPS governado para isso.
+# Capability "HTTPS Proxy" do Control Room: proxy CONNECT interno (connector.railway.internal)
+# + credencial enviada como Proxy-Authorization: Basic base64(credencial).
+HTTPS_PROXY_URL = os.environ.get("HTTPS_PROXY_URL", "") or os.environ.get("BENNER_PROXY_URL", "")
+HTTP_PROXY_CREDENTIALS = os.environ.get("HTTP_PROXY_CREDENTIALS", "")
 BRAVEHEART_SECRETS_URL = os.environ.get("BRAVEHEART_SECRETS_URL", "")
 BRAVEHEART_WORKLOAD_TOKEN = os.environ.get("BRAVEHEART_WORKLOAD_TOKEN", "")
 
