@@ -40,14 +40,25 @@ def _csv_roundtrip(df: pd.DataFrame) -> pd.DataFrame:
     return pd.read_csv(buf, low_memory=False)
 
 
-def _alert(subject: str, body: str) -> None:
-    subject = f"[Pipeline Mercantil] {subject}"
-    if config.SLACK_WEBHOOK_URL:
+_alert_state = {"failing": None, "last_alert": 0.0, "since": None}
+
+
+def _send_alert(subject: str, body: str) -> None:
+    """Manda para o Slack (principal) e/ou e-mail (opcional). Nunca levanta excecao."""
+    try:
+        webhook = config.get_slack_webhook()
+    except Exception as e:
+        webhook = ""
+        log(f"  [alerta] nao foi possivel ler o webhook do Slack: {e}")
+    if webhook:
         try:
-            requests.post(config.SLACK_WEBHOOK_URL, json={"text": f"*{subject}*\n```{body[:2500]}```"}, timeout=15)
+            mencoes = " ".join(f"<@{u}>" for u in config.SLACK_MENTION_IDS)
+            texto = f"*{subject}*" + (f" {mencoes}" if mencoes else "") + f"\n{body}"
+            r = requests.post(webhook, json={"text": texto}, timeout=15)
+            r.raise_for_status()
             log("  [alerta] enviado ao Slack")
         except Exception as e:
-            log(f"  [alerta] falha ao enviar ao Slack: {e}")
+            log(f"  [alerta] falha ao enviar ao Slack: {type(e).__name__}")
     if config.GMAIL_USER and config.GMAIL_APP_PASSWORD:
         try:
             msg = MIMEText(body, "plain", "utf-8")
@@ -58,6 +69,45 @@ def _alert(subject: str, body: str) -> None:
             log(f"  [alerta] e-mail enviado para {config.ALERT_EMAIL_TO}")
         except Exception as e:
             log(f"  [alerta] falha ao enviar e-mail: {e}")
+    if not webhook and not (config.GMAIL_USER and config.GMAIL_APP_PASSWORD):
+        log("  [alerta] nenhum canal configurado (secret slack_webhook ausente) -- alerta nao enviado")
+
+
+def _maybe_alert(run: dict) -> None:
+    """Alerta so nas mudancas de estado, para nao mandar uma mensagem a cada 15 min:
+    - primeira falha  -> alerta de falha
+    - falha seguida   -> lembrete no maximo a cada ALERT_REPEAT_MINUTES
+    - voltou a rodar  -> alerta de recuperacao
+    Dry-runs nao geram alerta."""
+    if run.get("dry_run") or run["status"] not in ("ok", "erro"):
+        return
+    st = _alert_state
+    if st["failing"] is None:  # 1a rodada deste processo: herda o estado da ultima rodada real registrada
+        anteriores = [r for r in (audit.list_runs(10) or []) if r["id"] != run["id"] and not r["dry_run"]
+                      and r["status"] in ("ok", "erro")]
+        st["failing"] = bool(anteriores and anteriores[0]["status"] == "erro")
+    link = f"{config.APP_URL}/runs/{run['id']}"
+    agora = time.time()
+    if run["status"] == "erro":
+        if not st["failing"]:
+            st.update(failing=True, last_alert=agora, since=run["inicio"])
+            _send_alert(":red_circle: Ingestão Benner Mercantil falhou",
+                        f"Rodada #{run['id']} ({run['trigger']}) às {run['inicio'][11:16]}.\n"
+                        f"Erro: {run['erro']}\nA tabela {config.LAKE_SCHEMA}.{config.LAKE_TABLE} não foi alterada.\n"
+                        f"Log: {link}")
+        elif agora - st["last_alert"] >= config.ALERT_REPEAT_MINUTES * 60:
+            st["last_alert"] = agora
+            desde = (st["since"] or "")[11:16]
+            _send_alert(":large_orange_circle: Ingestão Benner Mercantil continua falhando",
+                        f"Falhando desde {desde or 'a rodada anterior'}. Última: #{run['id']} às {run['inicio'][11:16]}.\n"
+                        f"Erro: {run['erro']}\nLog: {link}")
+    elif st["failing"]:
+        st.update(failing=False, since=None)
+        rs = run.get("resumo", {})
+        _send_alert(":large_green_circle: Ingestão Benner Mercantil voltou a funcionar",
+                    f"Rodada #{run['id']} às {run['inicio'][11:16]} concluída: "
+                    f"{rs.get('novas', 0)} novas, {rs.get('alteradas', 0)} alteradas, {rs.get('deletadas', 0)} removidas.\n"
+                    f"Log: {link}")
 
 
 def _step(num, label, fn):
@@ -142,12 +192,10 @@ def run_pipeline(trigger: str = "manual", dry_run: bool = False, skip_lake: bool
                 log(f"ERRO: {run['erro']}")
                 if not isinstance(e, PipelineError):
                     log(traceback.format_exc())
-                _alert(
-                    f"Erro na rodada #{run['id']}",
-                    f"Rodada #{run['id']} ({trigger}) falhou em {now():%d/%m/%Y %H:%M:%S}.\n\n"
-                    f"Erro: {run['erro']}\n\nTabela: {config.LAKE_SCHEMA}.{config.LAKE_TABLE}\n\n"
-                    + "\n".join(lines[-40:]),
-                )
+            try:
+                _maybe_alert(run)
+            except Exception as e:
+                log(f"  [alerta] erro inesperado: {e}")
             run["log"] = list(lines)
     finally:
         run["fim"] = now().isoformat(timespec="seconds")

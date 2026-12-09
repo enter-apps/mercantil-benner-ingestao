@@ -53,10 +53,12 @@ BRAVEHEART_SECRETS_URL = os.environ.get("BRAVEHEART_SECRETS_URL", "")
 BRAVEHEART_WORKLOAD_TOKEN = os.environ.get("BRAVEHEART_WORKLOAD_TOKEN", "")
 
 
-def get_benner_token() -> str:
-    """Devolve o token do Benner: .env/variavel se existir, senao o secret gerenciado."""
-    if BENNER_TOKEN:
-        return BENNER_TOKEN
+class SecretNotGranted(RuntimeError):
+    """O secret nao existe ou o servico ainda nao tem acesso aprovado a ele."""
+
+
+def get_managed_secret(alias: str) -> str:
+    """Le um secret gerenciado do Control Room (Braveheart) pelo alias. '' se nao houver broker."""
     if not (BRAVEHEART_SECRETS_URL and BRAVEHEART_WORKLOAD_TOKEN):
         return ""
 
@@ -68,19 +70,30 @@ def get_benner_token() -> str:
         r = requests.post(
             url,
             headers={"Authorization": "Bearer " + BRAVEHEART_WORKLOAD_TOKEN},
-            json={"binding": BENNER_SECRET_ALIAS},
+            json={"binding": alias},
             timeout=10,
             allow_redirects=False,
         )
         if r.status_code == 202:  # setup em andamento
             time.sleep(min(int(r.headers.get("Retry-After", "5") or 5), 30))
             continue
+        if r.status_code in (403, 404):
+            raise SecretNotGranted(f"Secret '{alias}': sem acesso aprovado ({r.status_code})")
         if r.status_code != 200:
             # nunca logar o corpo: pode conter o valor do secret
-            raise RuntimeError(f"Secret '{BENNER_SECRET_ALIAS}': o Control Room respondeu {r.status_code}")
+            raise RuntimeError(f"Secret '{alias}': o Control Room respondeu {r.status_code}")
         data = r.json().get("data") or {}
-        return data.get("value") or data.get("token") or ""
-    raise RuntimeError(f"Secret '{BENNER_SECRET_ALIAS}': ainda em preparacao (202) apos varias tentativas")
+        return data.get("value") or data.get("token") or data.get("url") or ""
+    raise RuntimeError(f"Secret '{alias}': ainda em preparacao (202) apos varias tentativas")
+
+
+def get_benner_token() -> str:
+    """Devolve o token do Benner: .env/variavel se existir, senao o secret gerenciado."""
+    if BENNER_TOKEN:
+        return BENNER_TOKEN
+    return get_managed_secret(BENNER_SECRET_ALIAS)
+
+
 BENNER_ENDPOINT = os.environ.get(
     "BENNER_ENDPOINT",
     "https://bancomercantil.bennercloud.com.br/juridico_ext/api/DATASOURCES/K_ENTER_PROCESSOS_ENTER_1",
@@ -112,7 +125,26 @@ RUN_INTERVAL_MINUTES = int(os.environ.get("RUN_INTERVAL_MINUTES", "30"))
 RUN_ON_START = _bool("RUN_ON_START", False)
 
 # -- Alertas de erro (todos opcionais) -------------------------------------------
+# Alerta no Slack: webhook do canal. No Railway fica como secret do Control Room
+# (alias "slack_webhook"); localmente pode vir do .env como SLACK_WEBHOOK_URL.
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")
+SLACK_SECRET_ALIAS = os.environ.get("SLACK_SECRET_ALIAS", "slack_webhook")
+APP_URL = os.environ.get("APP_URL", "https://mercantil-benner-ingestao.enter-apps.ai").rstrip("/")
+# Com a falha persistindo, repete o alerta no maximo a cada N minutos.
+ALERT_REPEAT_MINUTES = int(os.environ.get("ALERT_REPEAT_MINUTES", "120"))
+# Quem e marcado em cada alerta (IDs do Slack separados por virgula):
+# Matheus Mendes (U0CFCJ3AQ0K) e Arthur Ew (U0ARVDZLBPU).
+SLACK_MENTION_IDS = [u.strip() for u in os.environ.get("SLACK_MENTION_IDS", "U0CFCJ3AQ0K,U0ARVDZLBPU").split(",") if u.strip()]
+
+
+def get_slack_webhook() -> str:
+    """Webhook do Slack ou '' se nao configurado (sem secret aprovado nao e erro)."""
+    if SLACK_WEBHOOK_URL:
+        return SLACK_WEBHOOK_URL
+    try:
+        return get_managed_secret(SLACK_SECRET_ALIAS)
+    except SecretNotGranted:
+        return ""
 GMAIL_USER = os.environ.get("GMAIL_USER", "")
 GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
 ALERT_EMAIL_TO = os.environ.get("ALERT_EMAIL_TO", GMAIL_USER)

@@ -1,33 +1,91 @@
 # Mercantil · ingestão Benner → ai_deployment
 
-Rotina que mantém a tabela `ai_deployment.mercantil_enteros_dados_erp` atualizada com a carteira do Banco Mercantil no Benner, cruzada com o que existe na plataforma da Enter (casos, contestações e tarefas). É a versão para o Railway da rotina que rodava no Mac via launchd + hoop (Linear: BERG-52).
+Rotina que mantém a tabela `ai_deployment.mercantil_enteros_dados_erp` atualizada com a carteira do Banco Mercantil no Benner, cruzada com o que existe na plataforma da Enter (casos, contestações e tarefas). Roda no Railway (projeto `mercantil-benner-ingestao`, workspace Enter Apps) e substitui a versão que rodava num Mac via launchd + hoop. Linear: BERG-52.
 
-## O que a rotina faz
+- **App:** https://mercantil-benner-ingestao.enter-apps.ai (login Google da Enter)
+- **Repositório:** `enter-apps/mercantil-benner-ingestao`, branch `main`. Cada push publica uma nova versão.
+
+## Para que serve
+
+A tabela junta, processo a processo (~28 mil linhas), a visão do Benner (o que o banco mandou para os escritórios da Enter) com a da plataforma (o que já foi feito). É a base ERP dos painéis de acompanhamento do Mercantil no Metabase, dos escritórios e o interno 455. Cada linha responde, entre outras coisas:
+
+- **O caso chegou à Enter?** `flg_not_managed_by_us`
+- **Está no escritório certo?** `project_id`, `project_id_lake`, `flg_escritorios_divergentes`
+- **Já foi contestado?** `flg_contestado_lake`, `data_contestacao`
+- **Em que pé estão as tarefas?** Habilitação, segredo de justiça, upload de autos, fazer contestação e protocolar: início, fim, prazo operacional e prazo fatal (`enter_*`).
+- **Tem pendência agora?** Contestação ou protocolo nos próximos 30 dias e pedido de alteração de prazo fatal.
+
+## Como funciona
 
 | Step | O que faz | Fonte |
 |---|---|---|
-| 1. Consulta Benner | Puxa o datasource `K_ENTER_PROCESSOS_ENTER_1` (páginas de 1000), renomeia/limpa colunas, mapeia `PARTICIPANTE` → `project_id` do escritório na Enter. Só segue com 0 duplicados por `identificador` (até 5 tentativas). | API Benner |
-| 2. Join Enter + flags | `flg_not_managed_by_us` (caso não existe como managed_by_us), `project_id_lake` + `flg_escritorios_divergentes`, `flg_contestado_lake` + `data_contestacao`, `case_url`. | `black_pearl`, `task_manager` |
-| 2.1 Join Tarefas | Tarefas pendentes de contestação/protocolo (data de criação, pedido de alteração de prazo fatal) e ciclo de vida das 5 tarefas (habilitar, segredo de justiça, upload autos, fazer contestação, protocolar): ids, flags, datas, prazos operacional e fatal. | `task_manager`, `black_pearl` |
-| 3. Escrita no lake | Delta por `numerodistribuicao`: lê a tabela, calcula novas/alteradas/sumidas, valida que lake final = saída = Benner, e aplica DELETE + INSERT. Mais de 50% de mudança → carga cheia. | `ai_deployment` |
+| 1. Consulta Benner | Puxa o datasource `K_ENTER_PROCESSOS_ENTER_1` em páginas de 1000, trata as colunas e mapeia `PARTICIPANTE` → `project_id` do escritório. Só segue com 0 duplicados por `identificador` (até 5 tentativas). | API do Benner, pelo proxy HTTPS do Control Room |
+| 2. Join Enter + flags | Casos managed_by_us, escritório divergente, contestação concluída, `case_url`. | Réplica do Postgres principal (`black_pearl`, `task_manager`) |
+| 2.1 Join Tarefas | Tarefas pendentes de contestação e protocolo, pedidos de alteração de prazo e ciclo de vida das 5 tarefas. | Réplica do Postgres principal |
+| 3. Escrita no lake | Lê a tabela, calcula novas, alteradas e removidas por `numerodistribuicao`, valida e aplica DELETE + INSERT. Acima de 50% de mudança faz carga cheia. | `ai_deployment` |
 
-Roda a cada 30 min de segunda 07h a sexta 22h (horário de Brasília), mesma janela do `launch_gate.sh`.
+**Garantias da escrita:**
+- **Tudo ou nada:** a escrita acontece numa única transação, então quem lê a tabela nunca vê uma rodada pela metade.
+- **Validação antes de gravar:** se o total final da tabela não bater com a saída e com o Benner, a rodada aborta sem gravar.
+- **Uma rodada por vez:** um advisory lock no Postgres impede duas rodadas do Railway ao mesmo tempo.
 
-## O que mudou em relação à versão do Mac
+**Escritórios mapeados** (`pipeline/step1_benner.py`, `PROJECT_ID_MAP`): MASCARENHAS, RENNO E MACHADO, TPC e LACERDA DINIZ. Escritório novo no Benner precisa entrar nesse mapa, senão os casos dele ficam com `project_id` vazio.
 
-| Antes (Mac) | Agora (Railway) |
+## Agenda
+
+A cada **15 minutos** (`:00`, `:15`, `:30`, `:45`), de **segunda 07h a sexta 22h**, horário de Brasília. Fora disso não roda. O agendador fica dentro do próprio serviço (`pipeline/schedule.py`).
+
+## Página de status
+
+Mostra o estado atual, a próxima rodada, a agenda, os números da última carga e o histórico das rodadas. Tem dois botões:
+- **Rodar agora:** roda e grava (pede confirmação).
+- **Dry-run:** roda tudo, calcula o que mudaria e desfaz no fim. Use antes de qualquer mudança de lógica.
+
+Cada rodada tem uma página com o log completo, os processos que mudaram (e quais colunas) e os botões **Baixar log (.txt)** e **Baixar delta (.csv)**.
+
+## Auditoria
+
+Toda rodada, inclusive Dry-run, fica registrada em duas tabelas ao lado da principal, consultáveis no Metabase:
+
+| Tabela | Conteúdo |
 |---|---|
-| launchd + `launch_gate.sh` abrindo o Terminal | Agendador dentro do próprio serviço (`pipeline/schedule.py`) |
-| Steps 2/2.1 leem via API do Metabase (`METABASE_API_KEY`) | Leem direto da réplica do Postgres principal (`ENTER_POSTGRES_MAIN_URL`). O Metabase fica só como fallback para rodar local. |
-| Step 3 escreve via túnel hoop (`hoop login` interativo), em batches de 250 com reconexão | Conexão direta via `ENTER_POSTGRES_AID_URL`, **numa única transação**: ou a rodada inteira entra, ou nada entra |
-| `.pipeline.lock` em arquivo | Lock em memória + advisory lock no Postgres |
-| CSVs de cada step salvos em pastas | Tudo em memória. Snapshot e delta log só se houver Volume (`DATA_DIR`) |
-| Alerta por Gmail (senha de app pessoal) | Slack webhook (recomendado) e/ou Gmail, ambos opcionais |
-| — | Página de status com histórico, log de cada rodada e botões "Rodar agora" / "Dry-run" |
+| `ai_deployment.mercantil_enteros_dados_erp_runs` | Uma linha por rodada: início, fim, status, disparo, dry_run, duração, resumo (JSON), erro e log completo. |
+| `ai_deployment.mercantil_enteros_dados_erp_delta` | Uma linha por processo afetado: `run_id`, `numerodistribuicao`, ação (INSERIDA, ALTERADA, DELETADA) e colunas alteradas. |
 
-A lógica de negócio (transformações, SQLs, joins, diff) é a mesma. As SQLs em `pipeline/queries.py` foram copiadas automaticamente dos scripts originais.
+Uma rodada cortada no meio por deploy ou reinício aparece como **Interrompida**. Nada é gravado, porque a transação é desfeita.
 
-**Validação feita em 07/12/2026**, rodando antigo e novo lado a lado com dados reais: Steps 1, 2 e 2.1 com 0 células diferentes (27.968 casos × 74 colunas, mesma ordem de colunas); cálculo do delta reproduz exatamente a rodada real das 10:33 (168 novas, 1.069 alteradas, 4 deletadas, mesmas chaves). Ainda não testado (depende do Railway): leitura direta no Postgres e escrita via conector. Use o botão **Dry-run** para isso (ver Rollout).
+## Alertas
+
+Os alertas vão para um canal do Slack, só quando o estado muda (para não mandar uma mensagem a cada 15 minutos):
+- 🔴 **primeira falha**, com o erro e o link do log;
+- 🟠 **lembrete a cada 2 horas** enquanto continuar falhando (`ALERT_REPEAT_MINUTES`);
+- 🟢 **quando volta a funcionar**.
+
+Dry-run não gera alerta. Cada alerta marca Matheus Mendes e Arthur Ew (variável `SLACK_MENTION_IDS`, com os IDs do Slack separados por vírgula). O webhook do canal privado de alertas fica no secret `slack_webhook` do Control Room. Sem ele, a rotina roda normalmente e só registra no log que não havia canal para avisar.
+
+## Configuração no Control Room
+
+| Item | Tipo | Uso |
+|---|---|---|
+| Read the main PostgreSQL database | Capability | `ENTER_POSTGRES_MAIN_URL`: leitura dos Steps 2 e 2.1 |
+| Read and write the AID database | Capability | `ENTER_POSTGRES_AID_URL`: escrita na tabela e na auditoria |
+| HTTPS Proxy | Capability | `HTTPS_PROXY_URL` e `HTTP_PROXY_CREDENTIALS`: chamadas ao Benner |
+| `benner_token` | Secret (raw) | Token da API do Benner |
+| `slack_webhook` | Secret (raw) | Webhook do canal de alertas |
+
+Os secrets não viram variável de ambiente: o app os busca na hora em que precisa, usando `BRAVEHEART_SECRETS_URL` e `BRAVEHEART_WORKLOAD_TOKEN`, que o Control Room cria. O valor nunca vai para o código nem para o log.
+
+**Por que o proxy:** o Benner do Mercantil recusa chamadas vindas do Railway (EUA) e aceita as que saem pelo proxy, mesmo com o token idêntico.
+
+**Variáveis do serviço web no Railway:**
+
+| Variável | Valor atual | Efeito |
+|---|---|---|
+| `SCHEDULE_ENABLED` | `true` | `false` desliga a agenda (só rodadas manuais) |
+| `RUN_INTERVAL_MINUTES` | `15` | Intervalo entre rodadas |
+| `PORT` | `8080` | Porta do servidor |
+| `LAKE_TABLE` | padrão `mercantil_enteros_dados_erp` | Permite testar numa tabela sombra |
+| `ALERT_REPEAT_MINUTES` | padrão `120` | Intervalo do lembrete de falha |
 
 ## Estrutura
 
@@ -36,43 +94,39 @@ server.py              entrada no Railway: agendador + página de status
 run_once.py            roda uma rodada pelo terminal (--dry-run, --skip-lake --out)
 railway.json           start command e healthcheck
 pipeline/
-  step1_benner.py      ← step1_benner_casos.py
-  step2_joins.py       ← step2_0_metabase_join.py + step2_1_join_tasks.py
-  queries.py           SQLs e listas de colunas (cópia dos originais)
-  sources.py           leitura Enter: Postgres (Railway) ou Metabase (local)
-  step3_lake.py        ← step3_subida_no_lake.py
-  runner.py            ← main_pipeline.py
-  schedule.py          ← launch_gate.sh
+  config.py            variáveis, leitura dos secrets do Control Room
+  step1_benner.py      Step 1 (Benner via proxy)
+  sources.py           leitura da Enter: Postgres (Railway) ou Metabase (local)
+  queries.py           SQLs dos Steps 2 e 2.1
+  step2_joins.py       Steps 2 e 2.1
+  step3_lake.py        Step 3 (delta numa transação)
+  audit.py             tabelas _runs e _delta
+  runner.py            orquestra as rodadas e os alertas
+  schedule.py          janela de horário e intervalo
 ```
 
-## Publicar (seguindo o "Manual para deploy apps na Enter")
-
-1. **GitHub**: pedir acesso à org `enter-apps` no `/asks` (com seu usuário do GitHub), criar o repositório `mercantil-benner-ingestao` e subir esta pasta. O `.env` está no `.gitignore` e não pode subir.
-2. **Railway**: no workspace Enter Apps, criar Empty Project e renomear para `mercantil-benner-ingestao`.
-3. **Control Room** (pedir ao Rafael Bourguignon):
-   - Acesso: **Interno** (Google da Enter). A página só mostra status e logs.
-   - Conexões: **talisman-prod (todos os schemas), somente leitura** e **talisman-prod (schema ai_deployment), leitura e escrita**.
-   - Confirmar que o usuário do app no ai_deployment tem `SELECT`, `INSERT` e `DELETE` em `ai_deployment.mercantil_enteros_dados_erp`. Criar colunas novas exige ser dono da tabela; sem isso a rodada segue e avisa no log quais colunas ficaram de fora (mesmo comportamento de hoje).
-4. **Serviço web**: Settings → Source → Disconnect → Connect Repo → este repo, branch `main`. O `railway.json` já define o start (`python server.py`) e o healthcheck (`/health`).
-5. **Variáveis** no serviço web: `BENNER_TOKEN` (ver pendência abaixo), `SCHEDULE_ENABLED=false` no primeiro deploy, e `SLACK_WEBHOOK_URL` se quiser alerta. As `ENTER_POSTGRES_*_URL` o Control Room cria sozinho.
-
-## Rollout sem risco
-
-1. Primeiro deploy com `SCHEDULE_ENABLED=false`. Abrir a URL do app e clicar em **Dry-run**: roda tudo, calcula o delta contra a tabela oficial e faz rollback. Conferir no log que "Fonte dados Enter" é o Postgres e que a ordem de grandeza do diff bate com a última rodada do Mac.
-2. Desligar o launchd no Mac (`launchctl unload ~/Library/LaunchAgents/<plist do pipeline>`). **Não deixe os dois escrevendo ao mesmo tempo**: o lock do Railway não enxerga o Mac.
-3. Clicar em **Rodar agora** uma vez e conferir a tabela.
-4. Trocar para `SCHEDULE_ENABLED=true`.
-
-## Pendências
-
-- **Onde guardar o `BENNER_TOKEN`.** O manual diz para não cadastrar credenciais de cliente (ex.: login/acesso do ERP) como variáveis de ambiente dos projetos, e o token do Benner é exatamente isso. Precisa de um caminho definido com o Rafael antes do deploy (cofre de segredos / outro mecanismo do Control Room). O código só espera a variável `BENNER_TOKEN`; se a solução for outra, a troca fica em `pipeline/config.py`.
-- **Alertas**: o Gmail usa uma senha de app pessoal. Sugestão: trocar por um webhook do Slack (`SLACK_WEBHOOK_URL`).
-- **Auditoria**: snapshot e delta log de cada rodada só são salvos se houver um Volume no Railway montado em `DATA_DIR`. O histórico da página de status zera a cada deploy; os logs completos ficam nos logs do Railway.
-
 ## Rodar local
+
+Da rede da Enter: o Benner só aceita IPs liberados.
 
 ```bash
 python3 -m pip install -r requirements.txt
 cp .env.example .env    # preencher BENNER_TOKEN e METABASE_API_KEY
-python3 run_once.py --skip-lake --out saida/   # steps 1-2.1, sem tocar no lake
+python3 run_once.py --skip-lake --out saida/   # steps 1 a 2.1, sem tocar no lake
 ```
+
+Localmente a leitura da Enter usa a API do Metabase, que dá o mesmo resultado da réplica (incluindo o fuso de Brasília).
+
+## Cuidados
+
+- **Uma rotina gravando por vez.** A versão antiga (scripts `step*.py` + launchd ou Agendador do Windows) não pode rodar junto, porque as duas gravariam na mesma tabela sem se enxergar.
+- **Mudou a lógica?** Faça um Dry-run e confira as colunas alteradas no log antes de deixar a agenda gravar. Uma coluna com milhares de alterações costuma ser formato (data, fuso, número), não mudança real.
+- **Deploy durante uma rodada** a interrompe sem gravar. A próxima rodada agendada corrige.
+
+## Histórico da migração (dez/2026)
+
+- **Validação:** os Steps 1, 2 e 2.1 foram comparados com a versão do Mac célula a célula (0 diferenças), e o cálculo do delta reproduz a rodada real de 07/12.
+- **Fuso:** a réplica do Postgres roda em UTC, e o Metabase em Brasília. A sessão agora usa `America/Sao_Paulo`. Sem isso, `data_contestacao` saía um dia adiante em ~8 mil casos.
+- **Proxy:** o Benner respondia 401 vindo do Railway, e o proxy HTTPS do Control Room resolveu.
+- **Primeira gravação pelo Railway:** 09/12/2026 às 13:08.
+- **Diferença em relação ao Mac:** o Mac guardava, a cada rodada, o retrato do Benner em CSV e uma cópia da tabela antes de gravar. O Railway não guarda nenhum dos dois. Se for preciso voltar a um estado anterior, hoje o delta registra quais processos e colunas mudaram, mas não os valores antigos.
