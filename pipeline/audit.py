@@ -178,6 +178,27 @@ def list_runs(limit: int = 50):
         return None
 
 
+def prune(keep: int) -> None:
+    """Mantem so as `keep` rodadas mais recentes; apaga as anteriores e o delta delas."""
+    if not available() or keep <= 0:
+        return
+    runs, delta = _names()
+    try:
+        conn = _connect()
+        conn.autocommit = False
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT id FROM {runs} ORDER BY id DESC OFFSET %s LIMIT 1", (keep - 1,))
+            row = cur.fetchone()
+            if row:
+                corte = row[0]
+                cur.execute(f"DELETE FROM {delta} WHERE run_id < %s", (corte,))
+                cur.execute(f"DELETE FROM {runs} WHERE id < %s AND status <> 'rodando'", (corte,))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"[auditoria] falha ao apagar rodadas antigas: {e}", flush=True)
+
+
 def count_runs():
     if not available():
         return None

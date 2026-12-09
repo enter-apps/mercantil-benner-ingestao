@@ -29,7 +29,7 @@ from .log import capture, log, now
 MAX_TRIES_STEP3 = 3  # so para erro de conexao com o banco
 
 _run_lock = threading.Lock()
-HISTORY: deque = deque(maxlen=50)  # rodadas deste processo (usado se a auditoria estiver desligada)
+HISTORY: deque = deque(maxlen=100)  # rodadas deste processo (usado se a auditoria estiver desligada)
 _counter = 0
 
 
@@ -201,6 +201,7 @@ def run_pipeline(trigger: str = "manual", dry_run: bool = False, skip_lake: bool
         run["fim"] = now().isoformat(timespec="seconds")
         run["duracao_s"] = round(time.monotonic() - t0)
         audit.finish_run(run)
+        audit.prune(config.AUDIT_KEEP_RUNS)
         _run_lock.release()
     return run
 

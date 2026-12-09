@@ -52,7 +52,7 @@ Toda rodada, inclusive Dry-run, fica registrada em duas tabelas ao lado da princ
 | `ai_deployment.mercantil_enteros_dados_erp_runs` | Uma linha por rodada: início, fim, status, disparo, dry_run, duração, resumo (JSON), erro e log completo. |
 | `ai_deployment.mercantil_enteros_dados_erp_delta` | Uma linha por processo afetado: `run_id`, `numerodistribuicao`, ação (INSERIDA, ALTERADA, DELETADA) e colunas alteradas. |
 
-Uma rodada cortada no meio por deploy ou reinício aparece como **Interrompida**. Nada é gravado, porque a transação é desfeita.
+Ficam guardadas só as **últimas 100 rodadas** (`AUDIT_KEEP_RUNS`); a cada rodada nova, as anteriores a essas e o delta delas são apagados. A 15 minutos, isso cobre cerca de 1 dia e meio de operação. Uma rodada cortada no meio por deploy ou reinício aparece como **Interrompida**. Nada é gravado, porque a transação é desfeita.
 
 ## Alertas
 

@@ -132,6 +132,8 @@ SLACK_SECRET_ALIAS = os.environ.get("SLACK_SECRET_ALIAS", "slack_webhook")
 APP_URL = os.environ.get("APP_URL", "https://mercantil-benner-ingestao.enter-apps.ai").rstrip("/")
 # Com a falha persistindo, repete o alerta no maximo a cada N minutos.
 ALERT_REPEAT_MINUTES = int(os.environ.get("ALERT_REPEAT_MINUTES", "120"))
+# Auditoria: quantas rodadas manter (as mais antigas sao apagadas, com o delta delas).
+AUDIT_KEEP_RUNS = int(os.environ.get("AUDIT_KEEP_RUNS", "100"))
 # Quem e marcado em cada alerta (IDs do Slack separados por virgula):
 # Matheus Mendes (U0CFCJ3AQ0K) e Arthur Ew (U0ARVDZLBPU).
 SLACK_MENTION_IDS = [u.strip() for u in os.environ.get("SLACK_MENTION_IDS", "U0CFCJ3AQ0K,U0ARVDZLBPU").split(",") if u.strip()]

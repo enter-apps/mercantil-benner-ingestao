@@ -197,7 +197,7 @@ def _status_pill(r) -> str:
 
 
 def _runs_for_page():
-    runs = audit.list_runs(50)
+    runs = audit.list_runs(config.AUDIT_KEEP_RUNS)
     return (runs, True) if runs is not None else (list(runner.HISTORY), False)
 
 
