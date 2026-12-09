@@ -13,6 +13,7 @@ Rotas:
   GET  /runs/<id>.txt  log puro em texto (download)
   GET  /runs/<id>/delta.csv  processos inseridos/alterados/removidos na rodada (download)
   POST /run            dispara uma rodada agora (?dry_run=1 para nao gravar)
+  POST /alert/test     manda uma mensagem de teste para o canal de alertas do Slack
 """
 
 import csv
@@ -25,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from pipeline import audit, config, runner, schedule
-from pipeline.log import now
+from pipeline.log import capture, now
 from pipeline.sources import backend_name
 
 _next_run = {"at": None}
@@ -182,7 +183,8 @@ def _page(title: str, body: str, refresh: bool = False) -> str:
 <header class="top"><a href="/" aria-label="Início">{ENTER_LOGO}</a><span class="crumb">Mercantil · Acompanhamento processual</span></header>
 {body}
 <footer><span>Rotina BERG-52 · Benner &rarr; <code style="font-family:inherit">{html.escape(config.LAKE_SCHEMA)}.{html.escape(config.LAKE_TABLE)}</code></span>
-<span>No ar desde {_started_at:%d/%m %H:%M} · horário de Brasília</span></footer>
+<span>No ar desde {_started_at:%d/%m %H:%M} · horário de Brasília ·
+<form method="post" action="/alert/test" style="display:inline"><button style="all:unset;cursor:pointer;border-bottom:1px solid var(--line)">Testar alerta no Slack</button></form></span></footer>
 </div></body></html>"""
 
 
@@ -398,6 +400,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path == "/alert/test":
+            with capture() as lines:
+                runner._send_alert(":white_check_mark: Teste de alerta · Ingestão Benner Mercantil",
+                                   f"Mensagem de teste disparada pela página de status às {now():%H:%M}. "
+                                   "Se chegou, os alertas da rotina estão funcionando.\n"
+                                   f"Página: {config.APP_URL}")
+            ok = any("enviado ao Slack" in l for l in lines)
+            titulo = "Alerta de teste enviado" if ok else "O alerta de teste não foi enviado"
+            detalhe = ("Confira o canal de alertas no Slack." if ok else
+                       "Veja o motivo abaixo. O mais comum é o secret slack_webhook sem acesso aprovado para o serviço web.")
+            corpo = (f'<div class="hero"><div><span class="label"><a href="/" style="color:inherit;text-decoration:none">&larr; Voltar</a></span>'
+                     f'<h1 style="margin-top:14px">{titulo}<span class="dotend"></span></h1><p>{detalhe}</p></div></div>'
+                     f'<section><div class="log">{html.escape(chr(10).join(lines))}</div></section>')
+            return self._send(200, _page("Teste de alerta", corpo))
         if url.path != "/run":
             return self._send(404, "not found", "text/plain")
         dry = parse_qs(url.query).get("dry_run", ["0"])[0] in ("1", "true")
