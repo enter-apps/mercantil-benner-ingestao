@@ -30,6 +30,10 @@ def _from_postgres(sql: str) -> str:
     with psycopg2.connect(config.MAIN_DB_URL, connect_timeout=15) as conn:
         conn.set_session(readonly=True)
         with conn.cursor() as cur:
+            # Mesmo fuso do Metabase (Brazil/East). Sem isso a sessao fica em UTC e
+            # conversoes timestamptz -> date (ex.: data_contestacao) saem 1 dia adiante
+            # para eventos depois das 21h de Brasilia.
+            cur.execute("SET TIME ZONE %s", (config.TZ,))
             cur.execute(sql)
             cols = [d[0] for d in cur.description]
             rows = cur.fetchall()
