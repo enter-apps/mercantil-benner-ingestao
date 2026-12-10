@@ -33,7 +33,9 @@ A tabela junta, processo a processo (~28 mil linhas), a visão do Benner (o que 
 
 ## Agenda
 
-A cada **15 minutos** (`:00`, `:15`, `:30`, `:45`), de **segunda 07h a sexta 22h**, horário de Brasília. Fora disso não roda. O agendador fica dentro do próprio serviço (`pipeline/schedule.py`).
+A cada **15 minutos** (`:00`, `:15`, `:30`, `:45`), de **segunda a sexta, das 07h às 22h** (última rodada às 21:45), horário de Brasília. Madrugadas e fins de semana não rodam: as mudanças da noite entram na rodada das 07h. A janela é ajustável por `RUN_START_HOUR` e `RUN_END_HOUR`.
+
+Até 10/12/2026 a janela era contínua de segunda 07h a sexta 22h (herdada do `launch_gate.sh` do Mac) e rodava também de madrugada. O agendador fica dentro do próprio serviço (`pipeline/schedule.py`).
 
 ## Página de status
 
@@ -86,6 +88,8 @@ Os secrets não viram variável de ambiente: o app os busca na hora em que preci
 | `PORT` | `8080` | Porta do servidor |
 | `LAKE_TABLE` | padrão `mercantil_enteros_dados_erp` | Permite testar numa tabela sombra |
 | `ALERT_REPEAT_MINUTES` | padrão `120` | Intervalo do lembrete de falha |
+| `RUN_START_HOUR` / `RUN_END_HOUR` | padrão `7` / `22` | Janela diária da agenda |
+| `AUDIT_KEEP_RUNS` | padrão `100` | Quantas rodadas a auditoria guarda |
 
 ## Estrutura
 
@@ -122,6 +126,7 @@ Localmente a leitura da Enter usa a API do Metabase, que dá o mesmo resultado d
 - **Uma rotina gravando por vez.** A versão antiga (scripts `step*.py` + launchd ou Agendador do Windows) não pode rodar junto, porque as duas gravariam na mesma tabela sem se enxergar.
 - **Mudou a lógica?** Faça um Dry-run e confira as colunas alteradas no log antes de deixar a agenda gravar. Uma coluna com milhares de alterações costuma ser formato (data, fuso, número), não mudança real.
 - **Deploy durante uma rodada** a interrompe sem gravar. A próxima rodada agendada corrige.
+- **Quedas curtas do banco** (o conector do Railway às vezes derruba as conexões por alguns segundos) são tentadas de novo até 3 vezes. Se a rodada falhar mesmo assim, nada é gravado, o alerta vai para o Slack e a próxima rodada corrige. Uma rodada cujo fim não pôde ser registrado aparece como Interrompida.
 
 ## Histórico da migração (dez/2026)
 

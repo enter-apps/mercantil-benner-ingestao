@@ -104,6 +104,10 @@ def start_run(trigger: str, dry_run: bool, inicio_iso: str):
     try:
         conn = _connect()
         with conn.cursor() as cur:
+            # Rodada antiga presa em 'rodando' (o fim nao pode ser registrado, ex.: banco fora do ar)
+            cur.execute(f"""UPDATE {runs} SET status='interrompida', fim=COALESCE(fim, inicio),
+                            erro=COALESCE(erro, 'Fim da rodada nao registrado (conexao com o banco caiu). Veja o alerta no Slack ou o log do Railway.')
+                            WHERE status='rodando' AND inicio < NOW() - INTERVAL '30 minutes'""")
             cur.execute(f"INSERT INTO {runs} (inicio, status, disparo, dry_run) VALUES (%s::timestamptz, 'rodando', %s, %s) RETURNING id",
                         (inicio_iso, trigger, dry_run))
             rid = cur.fetchone()[0]
@@ -115,8 +119,17 @@ def start_run(trigger: str, dry_run: bool, inicio_iso: str):
 
 
 def finish_run(run: dict) -> None:
+    import time
+
+    for tentativa in range(1, 4):
+        if _finish_run_once(run, ultima=(tentativa == 3)):
+            return
+        time.sleep(10 * tentativa)
+
+
+def _finish_run_once(run: dict, ultima: bool) -> bool:
     if not available() or not run.get("db"):
-        return
+        return True
     runs, _ = _names()
     try:
         conn = _connect()
@@ -126,8 +139,11 @@ def finish_run(run: dict) -> None:
                         (run["fim"], run["status"], run.get("duracao_s"), json.dumps(run.get("resumo") or {}),
                          run.get("erro"), "\n".join(run.get("log") or []), run["id"]))
         conn.close()
+        return True
     except Exception as e:
-        print(f"[auditoria] falha ao registrar fim da rodada {run.get('id')}: {e}", flush=True)
+        if ultima:
+            print(f"[auditoria] falha ao registrar fim da rodada {run.get('id')}: {e}", flush=True)
+        return False
 
 
 def save_delta(run_id, rows) -> None:

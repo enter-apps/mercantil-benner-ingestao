@@ -124,7 +124,7 @@ def _step3_with_retry(df, step1_count, dry_run):
     for attempt in range(1, MAX_TRIES_STEP3 + 1):
         try:
             return step3_lake.sync(df, step1_count, dry_run=dry_run)
-        except psycopg2.OperationalError as e:
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
             if attempt == MAX_TRIES_STEP3:
                 raise
             log(f"  Erro de conexao com o banco (tentativa {attempt}/{MAX_TRIES_STEP3}): {e}. Nova tentativa em 15s...")

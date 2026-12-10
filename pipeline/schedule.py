@@ -1,8 +1,10 @@
 """
 Agendamento (substitui launchd + launch_gate.sh).
 
-Janela permitida, igual ao launch_gate.sh: de segunda 07h ate sexta 22h
-(America/Sao_Paulo). Fins de semana e as pontas ficam sem rodar.
+Janela permitida: de segunda a sexta, das RUN_START_HOUR (07h) ate antes das
+RUN_END_HOUR (22h), horario de Brasilia. Madrugadas e fins de semana nao rodam.
+(O launch_gate.sh do Mac usava uma janela continua de seg 07h a sex 22h, que
+rodava tambem de madrugada; foi trocada a pedido em 10/12/2026.)
 Dentro da janela, roda a cada RUN_INTERVAL_MINUTES, alinhado ao relogio
 (ex.: 30 -> :00 e :30).
 """
@@ -13,14 +15,9 @@ from . import config
 
 
 def in_window(dt: datetime) -> bool:
-    wd = dt.isoweekday()  # 1=seg .. 7=dom
-    if wd >= 6:
+    if dt.isoweekday() >= 6:  # sabado e domingo
         return False
-    if wd == 1 and dt.hour < 7:
-        return False
-    if wd == 5 and dt.hour >= 22:
-        return False
-    return True
+    return config.RUN_START_HOUR <= dt.hour < config.RUN_END_HOUR
 
 
 def next_run_after(dt: datetime) -> datetime:

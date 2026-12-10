@@ -123,6 +123,9 @@ DATA_DIR = os.environ.get("DATA_DIR", "")
 SCHEDULE_ENABLED = _bool("SCHEDULE_ENABLED", True)
 RUN_INTERVAL_MINUTES = int(os.environ.get("RUN_INTERVAL_MINUTES", "30"))
 RUN_ON_START = _bool("RUN_ON_START", False)
+# Janela diaria, seg a sex, horario de Brasilia: roda de RUN_START_HOUR ate antes de RUN_END_HOUR.
+RUN_START_HOUR = int(os.environ.get("RUN_START_HOUR", "7"))
+RUN_END_HOUR = int(os.environ.get("RUN_END_HOUR", "22"))
 
 # -- Alertas de erro (todos opcionais) -------------------------------------------
 # Alerta no Slack: webhook do canal. No Railway fica como secret do Control Room

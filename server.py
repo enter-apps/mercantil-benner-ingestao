@@ -238,7 +238,7 @@ def _render_index() -> str:
     last_ok = next((r for r in runs if r["status"] == "ok" and "novas" in r.get("resumo", {})), None)
 
     agenda_v = f"A cada {config.RUN_INTERVAL_MINUTES} min" if config.SCHEDULE_ENABLED else "Desligada"
-    agenda_s = "Seg 07h até sex 22h" if config.SCHEDULE_ENABLED else "Só rodadas manuais (SCHEDULE_ENABLED=false)"
+    agenda_s = (f"Seg a sex, {config.RUN_START_HOUR:02d}h às {config.RUN_END_HOUR:02d}h") if config.SCHEDULE_ENABLED else "Só rodadas manuais (SCHEDULE_ENABLED=false)"
     prox_v = f"{nxt:%H:%M}" if (nxt and config.SCHEDULE_ENABLED) else "-"
     prox_s = f"{nxt:%d/%m}" if (nxt and config.SCHEDULE_ENABLED) else "Agenda desligada"
     ult_v = PILL_LABEL.get(last["status"], "-") if last else "-"

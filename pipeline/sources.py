@@ -25,6 +25,22 @@ METABASE_TIMEOUT = 300
 
 
 def _from_postgres(sql: str) -> str:
+    """Le com ate 3 tentativas: o conector do Railway as vezes derruba as conexoes
+    por alguns segundos (visto a meia-noite de 10/12/2026)."""
+    import time
+    import psycopg2
+
+    for tentativa in range(1, 4):
+        try:
+            return _from_postgres_once(sql)
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+            if tentativa == 3:
+                raise
+            log(f"  Conexao com o banco caiu ({str(e).splitlines()[0][:80]}). Nova tentativa em {15 * tentativa}s...")
+            time.sleep(15 * tentativa)
+
+
+def _from_postgres_once(sql: str) -> str:
     import psycopg2
 
     with psycopg2.connect(config.MAIN_DB_URL, connect_timeout=15) as conn:
