@@ -187,3 +187,37 @@ def fetch() -> list[dict]:
     log(f"  {len(raw)} linhas recebidas -> {len(rows)} combinacoes dia x grupo, "
         f"de {rows[0]['data']:%d/%m/%Y} a {rows[-1]['data']:%d/%m/%Y}")
     return rows
+
+
+# -- Diagnostico ------------------------------------------------------------------------
+
+def diagnostico() -> list[dict]:
+    """Chamadas de teste ao Benner para isolar um erro do datasource.
+    Mostra status e o inicio da resposta; do datasource da ingestao mostra so os nomes das colunas."""
+    token = benner_token()
+    session = _session()
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    ds = config.DATASOURCE
+    testes = [
+        ("Datasource de distribuições, paginado (como a rotina chama)", ds, {"startIndex": 0, "count": 1000}),
+        ("Datasource de distribuições, página de 10", ds, {"startIndex": 0, "count": 10}),
+        ("Datasource de distribuições, sem paginação", ds, None),
+        ("Datasource da ingestão (sabidamente ok), 1 linha", "K_ENTER_PROCESSOS_ENTER_1", {"startIndex": 0, "count": 1}),
+        ("Nome que não existe (para comparar com o erro)", "K_ENTER_NAO_EXISTE_TESTE", {"startIndex": 0, "count": 1}),
+    ]
+    out = []
+    for titulo, nome, params in testes:
+        t0 = time.monotonic()
+        try:
+            r = session.get(f"{config.BENNER_BASE_URL}/{nome}", headers=headers, params=params, timeout=TIMEOUT)
+            status = r.status_code
+            if nome == "K_ENTER_PROCESSOS_ENTER_1" and status == 200:
+                page = _extract(r.json()) or []
+                resp = f"{len(page)} linha(s); colunas: {', '.join(page[0].keys()) if page else '-'}"
+            else:
+                resp = " ".join((r.text or "").split())[:400]
+        except Exception as e:
+            status, resp = "-", f"{type(e).__name__}: {e}"
+        out.append({"teste": titulo, "datasource": nome, "status": status, "resposta": resp,
+                    "ms": round((time.monotonic() - t0) * 1000)})
+    return out
