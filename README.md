@@ -134,7 +134,7 @@ GROUP BY TRUNC(pas.DATA), CASE WHEN esc.NOME LIKE 'ENTER - %' THEN esc.NOME ELSE
 
 **Como grava:** a cada rodada, a janela que o datasource cobre é apagada e regravada numa única transação. Rodar de novo no mesmo dia sobrescreve, nunca duplica, e os dias anteriores se corrigem sozinhos (cadastro tardio, mudança de escritório). Antes de gravar, a rodada aborta se o total de algum mês fechado cair mais de 10% e mais de 50 pastas em relação à tabela, porque isso indica uma resposta parcial do Benner. Quedas curtas do banco são tentadas de novo até 3 vezes.
 
-**Agenda:** segunda a sexta às **18h30**. Se essa rodada falhar, há repescagem às 19h00 e às 19h30, que só rodam se ainda não houve rodada concluída no dia. Os cadastros de sábado entram na rodada de segunda. A agenda **começa desligada** (`DISTRIB_SCHEDULE_ENABLED=false`) e só liga depois do Dry-run validado.
+**Agenda:** segunda a sexta às **18h30**. Se essa rodada falhar, há repescagem às 19h00 e às 19h30, que só rodam se ainda não houve rodada concluída no dia. Os cadastros de sábado entram na rodada de segunda. A agenda está **ligada** desde 11/12/2026 (`DISTRIB_SCHEDULE_ENABLED=true` no serviço web; o padrão no código é desligada).
 
 **Alertas:** no mesmo canal da ingestão (secret `slack_webhook`), marcando Matheus Mendes e Arthur Ew, só quando o estado muda: primeira falha, lembrete a cada 2 horas enquanto continuar falhando, volta ao normal e escritório da Enter novo no Benner. Dry-run não alerta.
 
@@ -150,6 +150,14 @@ GROUP BY TRUNC(pas.DATA), CASE WHEN esc.NOME LIKE 'ENTER - %' THEN esc.NOME ELSE
 | `DISTRIB_TABLE` | `mercantil_distribuicoes_diarias` | Permite testar numa tabela sombra |
 
 Pelo terminal: `python3 -m distribuicoes --dry-run`.
+
+**Página** (`/distribuicoes`): os 4 cards de estado, os números do dia (distribuição do dia, MTD, SoW MTD e totais, com a quebra por escritório da Enter), os gráficos do mês por dia útil e do ano mês a mês (com o SoW abaixo de cada um) e o histórico das rodadas. O botão **Diagnóstico** faz chamadas de teste ao Benner sem gravar nada.
+
+**Metabase:** aba **Distribuições e SoW** no painel interno 455 (`Mercantil | [Enter - Interno] Painel de acompanhamento`), com os cards 36004 a 36010 na coleção EnterOS. Não vai para os painéis dos escritórios.
+
+**Liberar um datasource novo no Benner** (o que destravou este): criar a consulta em *Configurações > Artefatos > Consultas*; incluir `<IDENTIFICADOR>.DATASOURCE` com **Ver** numa tarefa de um papel do usuário do token (aqui, junto da tarefa `K_ENTER_PROCESSOS_ENTER_1`); *Configurações > Limpar Cache*. Sem isso, a API responde 500 genérico, igual a um nome inexistente.
+
+**Validação (11/12/2026):** os números diários da Enter batem com a `datacadastro` de `mercantil_enteros_dados_erp` em todos os dias desde 01/11 (2 dias com 1 pasta de diferença), e o SoW MTD (39,97%) bate com o do drill (40%).
 
 ## Estrutura
 
