@@ -1,5 +1,7 @@
 # Mercantil · ingestão Benner → ai_deployment
 
+Este serviço roda duas rotinas independentes: a **ingestão da carteira** (BERG-52, abaixo) e **Distribuições e SoW** (BERG-88, seção própria).
+
 Rotina que mantém a tabela `ai_deployment.mercantil_enteros_dados_erp` atualizada com a carteira do Banco Mercantil no Benner, cruzada com o que existe na plataforma da Enter (casos, contestações e tarefas). Roda no Railway (projeto `mercantil-benner-ingestao`, workspace Enter Apps) e substitui a versão que rodava num Mac via launchd + hoop. Linear: BERG-52.
 
 - **App:** https://mercantil-benner-ingestao.enter-apps.ai (login Google da Enter)
@@ -91,6 +93,64 @@ Os secrets não viram variável de ambiente: o app os busca na hora em que preci
 | `RUN_START_HOUR` / `RUN_END_HOUR` | padrão `7` / `22` | Janela diária da agenda |
 | `AUDIT_KEEP_RUNS` | padrão `100` | Quantas rodadas a auditoria guarda |
 
+## Distribuições e SoW (BERG-88)
+
+Segunda rotina do mesmo serviço, **separada da ingestão**: pacote `distribuicoes/`, com cliente do Benner, gravação, auditoria, alertas e agenda próprios. Ela não importa nada de `pipeline/`. As duas só dividem o serviço `web` (e com ele as capabilities e os secrets do Control Room) e a página, que ganhou a aba **Distribuições e SoW** (`/distribuicoes`).
+
+**O que entrega** (os números do drill, que continua sendo preenchido à mão):
+
+| Número | Definição |
+|---|---|
+| Distribuição do dia | Pastas cadastradas hoje em escritórios da Enter |
+| Distribuição MTD | Pastas cadastradas no mês em escritórios da Enter |
+| SoW MTD | Distribuição MTD ÷ pastas cadastradas no mês em todos os escritórios |
+
+"Hoje" é o dia em Brasília. A data de cadastro é `PR_PROCESSOS.DATA`, e o escritório é o credenciado atual da pasta (`PR_PROCESSOS.CREDENCIADO`). Se uma pasta mudar de escritório, o histórico dela muda junto.
+
+**Só volumetria.** O que está fora da Enter serve apenas de denominador do SoW. O datasource já devolve tudo agregado: os escritórios da Enter pelo nome e um único total `NAO ENTER` para todos os outros. Nenhum nome ou dado de outro escritório sai do Benner.
+
+**Datasource no Benner** (`DISTRIB_DATASOURCE`, padrão `K_ENTER_DISTRIBUICOES_DRILL`). A API do Benner só roda datasources cadastrados, então esta consulta precisa estar cadastrada com esse nome:
+
+```sql
+SELECT TRUNC(pas.DATA) AS DATA_CADASTRO,
+       CASE WHEN esc.NOME LIKE 'ENTER - %' THEN esc.NOME ELSE 'NAO ENTER' END AS GRUPO,
+       COUNT(*) AS QTD
+FROM PR_PROCESSOS pas
+JOIN GN_PESSOAS esc ON esc.HANDLE = pas.CREDENCIADO
+WHERE pas.DATA >= ADD_MONTHS(TRUNC(SYSDATE,'YYYY'), -12)
+GROUP BY TRUNC(pas.DATA), CASE WHEN esc.NOME LIKE 'ENTER - %' THEN esc.NOME ELSE 'NAO ENTER' END
+```
+
+- **Regra ENTER:** `NOME LIKE 'ENTER - %'`, e não `'%ENTER%'`, que pegaria qualquer nome contendo "ENTER". Se aparecer um escritório "ENTER - …" fora de `DISTRIB_ESCRITORIOS_ENTER`, ele já conta como Enter e a rodada avisa no Slack.
+- **Pastas sem escritório credenciado** ficam fora, como na query original.
+- **Período:** ano atual e ano anterior. O `SYSDATE` só define essa janela, então o fuso do Oracle não muda os números.
+
+**Tabelas** (no ai_deployment, consultáveis no Metabase):
+
+| Tabela | Conteúdo |
+|---|---|
+| `ai_deployment.mercantil_distribuicoes_diarias` | Uma linha por dia de cadastro e grupo: `data_cadastro`, `grupo` (escritório da Enter ou `NAO ENTER`), `flg_enter`, `qtd`, `run_id`, `atualizado_em`. |
+| `ai_deployment.mercantil_distribuicoes_runs` | Uma linha por rodada, inclusive Dry-run: status, números do dia (`resumo`), erro e log. Guarda as últimas 200. |
+
+**Como grava:** a cada rodada, a janela que o datasource cobre é apagada e regravada numa única transação. Rodar de novo no mesmo dia sobrescreve, nunca duplica, e os dias anteriores se corrigem sozinhos (cadastro tardio, mudança de escritório). Antes de gravar, a rodada aborta se o total de algum mês fechado cair mais de 10% e mais de 50 pastas em relação à tabela, porque isso indica uma resposta parcial do Benner. Quedas curtas do banco são tentadas de novo até 3 vezes.
+
+**Agenda:** segunda a sexta às **18h30**. Se essa rodada falhar, há repescagem às 19h00 e às 19h30, que só rodam se ainda não houve rodada concluída no dia. Os cadastros de sábado entram na rodada de segunda. A agenda **começa desligada** (`DISTRIB_SCHEDULE_ENABLED=false`) e só liga depois do Dry-run validado.
+
+**Alertas:** no mesmo canal da ingestão (secret `slack_webhook`), marcando Matheus Mendes e Arthur Ew, só quando o estado muda: primeira falha, lembrete a cada 2 horas enquanto continuar falhando, volta ao normal e escritório da Enter novo no Benner. Dry-run não alerta.
+
+**Variáveis** (todas opcionais):
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `DISTRIB_SCHEDULE_ENABLED` | `false` | Liga a agenda |
+| `DISTRIB_HORARIOS` | `18:30,19:00,19:30` | Rodada do dia e repescagens |
+| `DISTRIB_DIAS_SEMANA` | `1,2,3,4,5` | Dias da semana (1 = segunda) |
+| `DISTRIB_DATASOURCE` | `K_ENTER_DISTRIBUICOES_DRILL` | Nome do datasource no Benner |
+| `DISTRIB_ESCRITORIOS_ENTER` | os 4 escritórios atuais | Lista usada só para avisar de escritório novo |
+| `DISTRIB_TABLE` | `mercantil_distribuicoes_diarias` | Permite testar numa tabela sombra |
+
+Pelo terminal: `python3 -m distribuicoes --dry-run`.
+
 ## Estrutura
 
 ```
@@ -107,6 +167,13 @@ pipeline/
   audit.py             tabelas _runs e _delta
   runner.py            orquestra as rodadas e os alertas
   schedule.py          janela de horário e intervalo
+distribuicoes/         rotina de distribuições e SoW (BERG-88), independente de pipeline/
+  config.py            variáveis DISTRIB_*
+  benner.py            datasource de distribuições (via proxy), token e webhook
+  store.py             tabela diária e auditoria (_runs), numa transação
+  runner.py            rodada, números do dia e alertas
+  schedule.py          18h30 em dias úteis + repescagem
+  web.py               página /distribuicoes
 ```
 
 ## Rodar local

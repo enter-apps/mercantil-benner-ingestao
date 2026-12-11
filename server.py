@@ -14,6 +14,8 @@ Rotas:
   GET  /runs/<id>/delta.csv  processos inseridos/alterados/removidos na rodada (download)
   POST /run            dispara uma rodada agora (?dry_run=1 para nao gravar)
   POST /alert/test     manda uma mensagem de teste para o canal de alertas do Slack
+  /distribuicoes...    pagina da rotina de distribuicoes e SoW (BERG-88), que e
+                       separada da ingestao: pacote `distribuicoes`, agenda propria.
 """
 
 import csv
@@ -25,6 +27,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import distribuicoes.config as dconfig
+from distribuicoes import runner as druner, schedule as dschedule, web as dweb
 from pipeline import audit, config, runner, schedule
 from pipeline.log import capture, now
 from pipeline.sources import backend_name
@@ -142,6 +146,9 @@ td.aud a:hover{color:var(--fg);border-color:var(--fg-2)}
 @media (max-width:860px){.tables{grid-template-columns:1fr}}
 .dtbl td{padding:8px 14px 8px 0;font-size:13px}
 .dtbl td.cols{color:var(--fg-2);overflow-wrap:anywhere}
+.nav{display:flex;gap:18px;font-size:13px}
+.nav a{color:var(--mute);text-decoration:none;padding-bottom:2px;border-bottom:1px solid transparent}
+.nav a.on{color:var(--fg);border-color:var(--orange)}
 .empty{padding:28px 0;color:var(--mute);border-bottom:1px solid var(--line)}
 .alert{border:1px solid var(--line);border-left:4px solid var(--err);background:var(--err-bg);border-radius:12px;padding:14px 18px;color:var(--fg)}
 .alert b{display:block;margin-bottom:2px}
@@ -179,7 +186,16 @@ def _n(v) -> str:
     return f"{v:,}".replace(",", ".") if isinstance(v, int) else html.escape(str(v))
 
 
-def _page(title: str, body: str, refresh: bool = False) -> str:
+def _page(title: str, body: str, refresh: bool = False, area: str = "ingestao") -> str:
+    if area == "distribuicoes":
+        rodape = (f'<span>Rotina BERG-88 · Benner &rarr; <code style="font-family:inherit">{html.escape(dconfig.table_fq())}</code></span>'
+                  f'<span>No ar desde {_started_at:%d/%m %H:%M} · horário de Brasília</span>')
+    else:
+        rodape = (f'<span>Rotina BERG-52 · Benner &rarr; <code style="font-family:inherit">{html.escape(config.LAKE_SCHEMA)}.{html.escape(config.LAKE_TABLE)}</code></span>'
+                  f'<span>No ar desde {_started_at:%d/%m %H:%M} · horário de Brasília · '
+                  '<form method="post" action="/alert/test" style="display:inline"><button style="all:unset;cursor:pointer;border-bottom:1px solid var(--line)">Testar alerta no Slack</button></form></span>')
+    nav = (f'<nav class="nav"><a href="/" class="{"on" if area == "ingestao" else ""}">Ingestão da carteira</a>'
+           f'<a href="/distribuicoes" class="{"on" if area == "distribuicoes" else ""}">Distribuições e SoW</a></nav>')
     meta_refresh = '<meta http-equiv="refresh" content="8">' if refresh else ""
     return f"""<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">{meta_refresh}
@@ -187,11 +203,9 @@ def _page(title: str, body: str, refresh: bool = False) -> str:
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&family=Noto+Serif:ital,wght@0,300;0,400;1,300&display=swap">
 <style>{CSS}</style></head><body><div class="wrap">
-<header class="top"><a href="/" aria-label="Início">{ENTER_LOGO}</a><span class="crumb">Mercantil · Acompanhamento processual</span></header>
+<header class="top"><a href="/" aria-label="Início">{ENTER_LOGO}</a>{nav}<span class="crumb">Mercantil · Acompanhamento processual</span></header>
 {body}
-<footer><span>Rotina BERG-52 · Benner &rarr; <code style="font-family:inherit">{html.escape(config.LAKE_SCHEMA)}.{html.escape(config.LAKE_TABLE)}</code></span>
-<span>No ar desde {_started_at:%d/%m %H:%M} · horário de Brasília ·
-<form method="post" action="/alert/test" style="display:inline"><button style="all:unset;cursor:pointer;border-bottom:1px solid var(--line)">Testar alerta no Slack</button></form></span></footer>
+<footer>{rodape}</footer>
 </div></body></html>"""
 
 
@@ -389,8 +403,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _distrib_get(self, path: str):
+        page = lambda t, b, refresh=False: _page(t, b, refresh, area="distribuicoes")
+        if path in ("/distribuicoes", "/distribuicoes/"):
+            return self._send(200, dweb.render_index(page))
+        tail = path.rsplit("/", 1)[1]
+        as_text = tail.endswith(".txt")
+        try:
+            rid = int(tail[:-4] if as_text else tail)
+        except ValueError:
+            return self._send(404, "not found", "text/plain")
+        run = dweb.find_run(rid)
+        if not run:
+            return self._send(404, page("Rodada não encontrada", '<div class="hero"><div><h1>Rodada não encontrada<span class="dotend"></span></h1>'
+                              '<p><a href="/distribuicoes">Voltar</a></p></div></div>'))
+        if as_text:
+            return self._download("\n".join(run["log"]), f"mercantil_distribuicoes_rodada_{rid}.txt", "text/plain; charset=utf-8")
+        self._send(200, dweb.render_run(page, run))
+
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/distribuicoes"):
+            return self._distrib_get(path)
         if path in ("/health", "/status/200"):
             last = runner.HISTORY[0] if runner.HISTORY else None
             self._send(200, json.dumps({
@@ -429,6 +463,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path == "/distribuicoes/run":
+            dry = parse_qs(url.query).get("dry_run", ["0"])[0] in ("1", "true")
+            if not druner.is_running():
+                threading.Thread(target=druner.run, kwargs={"trigger": "manual", "dry_run": dry}, daemon=True).start()
+                time.sleep(0.5)
+            self.send_response(303)
+            self.send_header("Location", "/distribuicoes")
+            self.end_headers()
+            return
         if url.path == "/alert/test":
             with capture() as lines:
                 runner._send_alert(":white_check_mark: Teste de alerta · Ingestão Benner Mercantil",
@@ -463,6 +506,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     threading.Thread(target=scheduler_loop, daemon=True).start()
+    threading.Thread(target=dschedule.loop, daemon=True).start()  # distribuicoes (BERG-88), independente
     server = ThreadingHTTPServer(("0.0.0.0", config.PORT), Handler)
     print(f"Servidor no ar na porta {config.PORT} | agenda: {config.SCHEDULE_ENABLED} "
           f"a cada {config.RUN_INTERVAL_MINUTES} min | destino {config.LAKE_SCHEMA}.{config.LAKE_TABLE}", flush=True)
