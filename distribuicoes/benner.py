@@ -109,7 +109,11 @@ def _fetch_all(session: requests.Session, token: str) -> list:
         if r.status_code == 404:
             raise DistribError(f"Datasource {config.DATASOURCE} nao encontrado no Benner (404). "
                                "Confira o nome em DISTRIB_DATASOURCE.")
-        r.raise_for_status()
+        if r.status_code >= 400:
+            # O corpo do erro do Benner (ex.: ORA-xxxxx da consulta do datasource) nao contem o token.
+            corpo = " ".join((r.text or "").split())[:800]
+            raise DistribError(f"Benner respondeu {r.status_code} para o datasource {config.DATASOURCE} "
+                               f"(startIndex={start}). Resposta: {corpo or '(vazia)'}")
         page = _extract(r.json())
         if page is None:
             raise DistribError(f"Benner: formato de resposta inesperado: {r.text[:300]}")
