@@ -463,6 +463,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path == "/distribuicoes/diagnostico":
+            page = lambda t, b, refresh=False: _page(t, b, refresh, area="distribuicoes")
+            return self._send(200, dweb.render_diagnostico(page))
         if url.path == "/distribuicoes/run":
             dry = parse_qs(url.query).get("dry_run", ["0"])[0] in ("1", "true")
             if not druner.is_running():

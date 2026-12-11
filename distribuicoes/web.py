@@ -5,7 +5,7 @@ de status da ingestao. O server.py so encaminha as rotas para ca.
 
 import html
 
-from . import config, runner, schedule, store
+from . import benner, config, runner, schedule, store
 
 PILL = {"ok": "Concluída", "erro": "Erro", "rodando": "Rodando", "interrompida": "Interrompida"}
 TRIGGER = {"agendado": "Agendada", "repescagem": "Repescagem", "manual": "Manual", "cli": "Terminal"}
@@ -133,6 +133,7 @@ def render_index(page) -> str:
  <h1 style="margin-top:14px">Distribuições e SoW<span class="dotend"></span></h1>
  <p>Pastas cadastradas no Benner por dia: quanto foi para a Enter e quanto foi para todos os escritórios, gravado em <code>{html.escape(config.table_fq())}</code>.</p></div>
  <div class="actions">
+  <form method="post" action="{BASE}/diagnostico"><button class="btn" title="Chamadas de teste ao Benner, sem gravar nada">Diagnóstico</button></form>
   <form method="post" action="{BASE}/run?dry_run=1"><button class="btn"{dis} title="Roda tudo e desfaz no fim, sem gravar">Dry-run</button></form>
   <form method="post" action="{BASE}/run" onsubmit="return confirm('Rodar agora e gravar na tabela?')"><button class="btn solid"{dis}>Rodar agora</button></form>
  </div></div>
@@ -175,3 +176,21 @@ def render_run(page, run) -> str:
 {erro}{kpis}{meses_html}
 <section><div><span class="label">Log</span></div><div class="log">{chr(10).join(lines) or 'Sem linhas de log.'}</div></section>"""
     return page(f"Distribuições #{run['id']} · Mercantil", body, refresh=run["status"] == "rodando")
+
+
+def render_diagnostico(page) -> str:
+    try:
+        res = benner.diagnostico()
+        erro = ""
+    except Exception as e:
+        res, erro = [], f'<section><div class="alert"><b>Erro</b>{html.escape(str(e))}</div></section>'
+    linhas = "".join(
+        f'<tr><td>{html.escape(r["teste"])}<br><span class="note">{html.escape(r["datasource"])}</span></td>'
+        f'<td class="num">{html.escape(str(r["status"]))}</td><td class="num">{r["ms"]} ms</td>'
+        f'<td class="cols">{html.escape(r["resposta"])}</td></tr>' for r in res)
+    body = f"""<div class="hero" style="padding-bottom:24px"><div><span class="label"><a href="{BASE}" style="color:inherit;text-decoration:none">&larr; Distribuições</a></span>
+ <h1 style="margin-top:14px">Diagnóstico do Benner<span class="dotend"></span></h1>
+ <p>Chamadas de teste pela mesma rota da rotina (proxy do Control Room). Nada é gravado.</p></div></div>
+{erro}<section><div class="tbl-wrap"><table class="dtbl"><thead><tr><th>Teste</th><th>Status</th><th>Tempo</th><th>Resposta</th></tr></thead>
+<tbody>{linhas}</tbody></table></div></section>"""
+    return page("Diagnóstico · Distribuições", body)
