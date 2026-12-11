@@ -50,7 +50,7 @@ def _retry(fn, what: str):
 _ready = {"ok": False}
 
 
-def ensure_tables() -> None:
+def ensure_tables(retry: bool = True) -> None:
     if _ready["ok"]:
         return
 
@@ -80,7 +80,7 @@ def ensure_tables() -> None:
         finally:
             conn.close()
 
-    _retry(_do, "criar as tabelas")
+    _retry(_do, "criar as tabelas") if retry else _do()
     _ready["ok"] = True
 
 
@@ -163,9 +163,10 @@ def write(rows: list[dict], run_id, hoje: date, dry_run: bool) -> dict:
 
 # -- Auditoria ----------------------------------------------------------------------------
 
-def _safe(fn, default=None, what=""):
+def _safe(fn, default=None, what="", retry=True):
+    """Leituras da pagina usam retry=False: com o banco fora, a pagina abre na hora em vez de esperar."""
     try:
-        return _retry(fn, what)
+        return _retry(fn, what) if retry else fn()
     except Exception as e:
         print(f"[distribuicoes] auditoria: falha ao {what}: {e}", flush=True)
         return default
@@ -254,10 +255,10 @@ def list_runs(limit: int = 50):
         conn.close()
         return data
     try:
-        ensure_tables()
+        ensure_tables(retry=False)
     except Exception:
         return None
-    return _safe(_do, what="listar rodadas")
+    return _safe(_do, what="listar rodadas", retry=False)
 
 
 def get_run(run_id: int):
@@ -268,7 +269,7 @@ def get_run(run_id: int):
             r = cur.fetchone()
         conn.close()
         return _row(r, with_log=True) if r else None
-    return _safe(_do, what=f"ler a rodada {run_id}")
+    return _safe(_do, what=f"ler a rodada {run_id}", retry=False)
 
 
 def ok_run_today(hoje: date) -> bool:
@@ -282,3 +283,20 @@ def ok_run_today(hoje: date) -> bool:
         conn.close()
         return bool(r)
     return bool(_safe(_do, default=False, what="consultar rodadas de hoje"))
+
+
+def serie(desde: date):
+    """{data: (pastas Enter, pastas no total)} a partir de `desde`, da tabela gravada. None se indisponivel."""
+    def _do():
+        conn = _connect()
+        with conn.cursor() as cur:
+            cur.execute(f"""SELECT data_cadastro, COALESCE(SUM(qtd) FILTER (WHERE flg_enter), 0), SUM(qtd)
+                            FROM {config.table_fq()} WHERE data_cadastro >= %s GROUP BY 1""", (desde,))
+            out = {d: (int(e), int(t)) for d, e, t in cur.fetchall()}
+        conn.close()
+        return out
+    try:
+        ensure_tables(retry=False)
+    except Exception:
+        return None
+    return _safe(_do, what="ler a serie diaria", retry=False)

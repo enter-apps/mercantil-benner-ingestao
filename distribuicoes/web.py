@@ -5,7 +5,8 @@ de status da ingestao. O server.py so encaminha as rotas para ca.
 
 import html
 
-from . import benner, config, runner, schedule, store
+from . import benner, config, graficos, runner, schedule, store
+from .log import now
 
 PILL = {"ok": "Concluída", "erro": "Erro", "rodando": "Rodando", "interrompida": "Interrompida"}
 TRIGGER = {"agendado": "Agendada", "repescagem": "Repescagem", "manual": "Manual", "cli": "Terminal"}
@@ -57,6 +58,20 @@ def _kpis(rs: dict, titulo: str, sub: str) -> str:
   <div class="kpi"><span class="v">{_n(rs.get('total_dia'))}</span><h4>Total do dia (todos)</h4></div>
   <div class="kpi"><span class="v">{_n(rs.get('total_mtd'))}</span><h4>Total MTD (todos)</h4></div>
  </div>{esc_html}</section>"""
+
+
+def _graficos() -> str:
+    hoje = now().date()
+    serie = store.serie(hoje.replace(month=1, day=1))
+    css = f"<style>{graficos.CSS}</style>"
+    if serie is None:
+        return css + '<section><p class="note">Gráficos indisponíveis: sem acesso à tabela de distribuições.</p></section>'
+    if not serie:
+        return (css + '<section><div><span class="label">Evolução</span></div><div class="empty">'
+                'Os gráficos aparecem depois da primeira rodada gravada (Dry-run não grava).</div></section>')
+    return (css + '<section><div><span class="label">Evolução</span><p class="sub" style="margin-top:8px">'
+            'Da tabela gravada. Passe o mouse sobre um dia ou mês para ver os números.</p></div>'
+            f'<div class="charts">{graficos.grafico_mes(serie, hoje)}{graficos.grafico_ano(serie, hoje)}</div></section>')
 
 
 def render_index(page) -> str:
@@ -137,7 +152,7 @@ def render_index(page) -> str:
   <form method="post" action="{BASE}/run?dry_run=1"><button class="btn"{dis} title="Roda tudo e desfaz no fim, sem gravar">Dry-run</button></form>
   <form method="post" action="{BASE}/run" onsubmit="return confirm('Rodar agora e gravar na tabela?')"><button class="btn solid"{dis}>Rodar agora</button></form>
  </div></div>
-{cards}{alert}{kpis}{tables}
+{cards}{_graficos()}{alert}{kpis}{tables}
 <section><div><span class="label">Histórico e auditoria</span></div>{nota}{table}</section>"""
     return page("Mercantil · Distribuições e SoW", body, refresh=running)
 
