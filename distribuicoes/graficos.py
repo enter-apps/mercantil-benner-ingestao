@@ -61,7 +61,7 @@ def _sow(enter: int, total: int):
 # -- SVG ------------------------------------------------------------------------------------
 
 W, PAD_L, PAD_R = 1072, 44, 16
-BAR_TOP, BAR_H = 26, 190          # faixa das barras
+BAR_TOP, BAR_H = 34, 182          # faixa das barras
 SOW_TOP, SOW_H = 262, 64          # faixa do SoW
 AXIS_Y = SOW_TOP + SOW_H + 22
 H = AXIS_Y + 8
@@ -112,8 +112,7 @@ def _svg(cols: list[dict], titulo_sow: str) -> str:
                 out.append(f'<path class="bar{" hi" if c.get("destaque") else ""}" d="M{x0:.1f},{yb} L{x0:.1f},{y + r:.1f} '
                            f'Q{x0:.1f},{y:.1f} {x0 + r:.1f},{y:.1f} L{x1 - r:.1f},{y:.1f} Q{x1:.1f},{y:.1f} {x1:.1f},{y + r:.1f} '
                            f'L{x1:.1f},{yb} Z"/>')
-            if i == ultimo:
-                out.append(f'<text class="val" x="{cx:.1f}" y="{y - 7:.1f}" text-anchor="middle">{_n(c["valor"])}</text>')
+            out.append(f'<text class="val" x="{cx:.1f}" y="{y - 7:.1f}" text-anchor="middle">{_n(c["valor"])}</text>')
         else:
             out.append(f'<line class="fut" x1="{cx - larg / 2:.1f}" x2="{cx + larg / 2:.1f}" '
                        f'y1="{BAR_TOP + BAR_H}" y2="{BAR_TOP + BAR_H}"/>')

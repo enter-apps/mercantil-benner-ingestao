@@ -28,7 +28,7 @@ def _n(v):
     if v is None:
         return "-"
     if isinstance(v, float):
-        return f"{v:.1f}".replace(".", ",")
+        return f"{round(v + 1e-9, 1):.1f}".replace(".", ",")  # 31,95 -> 32,0, igual aos graficos
     return f"{v:,}".replace(",", ".") if isinstance(v, int) else html.escape(str(v))
 
 
@@ -152,7 +152,7 @@ def render_index(page) -> str:
   <form method="post" action="{BASE}/run?dry_run=1"><button class="btn"{dis} title="Roda tudo e desfaz no fim, sem gravar">Dry-run</button></form>
   <form method="post" action="{BASE}/run" onsubmit="return confirm('Rodar agora e gravar na tabela?')"><button class="btn solid"{dis}>Rodar agora</button></form>
  </div></div>
-{cards}{_graficos()}{alert}{kpis}{tables}
+{cards}{alert}{kpis}{_graficos()}{tables}
 <section><div><span class="label">Histórico e auditoria</span></div>{nota}{table}</section>"""
     return page("Mercantil · Distribuições e SoW", body, refresh=running)
 
