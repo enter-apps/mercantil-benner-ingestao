@@ -37,7 +37,7 @@ TZ = "America/Sao_Paulo"
 
 # -- Benner -------------------------------------------------------------------------
 # Datasource cadastrado no Benner com a consulta agregada (ver README, secao Distribuicoes).
-DATASOURCE = os.environ.get("DISTRIB_DATASOURCE", "K_ENTER_DISTRIBUICOES_SOW")
+DATASOURCE = os.environ.get("DISTRIB_DATASOURCE", "K_ENTER_DISTRIBUICOES_DRILL")
 BENNER_BASE_URL = os.environ.get(
     "DISTRIB_BENNER_BASE_URL",
     "https://bancomercantil.bennercloud.com.br/juridico_ext/api/DATASOURCES",

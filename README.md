@@ -109,7 +109,7 @@ Segunda rotina do mesmo serviço, **separada da ingestão**: pacote `distribuico
 
 **Só volumetria.** O que está fora da Enter serve apenas de denominador do SoW. O datasource já devolve tudo agregado: os escritórios da Enter pelo nome e um único total `NAO ENTER` para todos os outros. Nenhum nome ou dado de outro escritório sai do Benner.
 
-**Datasource no Benner** (`DISTRIB_DATASOURCE`, padrão `K_ENTER_DISTRIBUICOES_SOW`). A API do Benner só roda datasources cadastrados, então esta consulta precisa estar cadastrada com esse nome:
+**Datasource no Benner** (`DISTRIB_DATASOURCE`, padrão `K_ENTER_DISTRIBUICOES_DRILL`). A API do Benner só roda datasources cadastrados, então esta consulta precisa estar cadastrada com esse nome:
 
 ```sql
 SELECT TRUNC(pas.DATA) AS DATA_CADASTRO,
@@ -145,7 +145,7 @@ GROUP BY TRUNC(pas.DATA), CASE WHEN esc.NOME LIKE 'ENTER - %' THEN esc.NOME ELSE
 | `DISTRIB_SCHEDULE_ENABLED` | `false` | Liga a agenda |
 | `DISTRIB_HORARIOS` | `18:30,19:00,19:30` | Rodada do dia e repescagens |
 | `DISTRIB_DIAS_SEMANA` | `1,2,3,4,5` | Dias da semana (1 = segunda) |
-| `DISTRIB_DATASOURCE` | `K_ENTER_DISTRIBUICOES_SOW` | Nome do datasource no Benner |
+| `DISTRIB_DATASOURCE` | `K_ENTER_DISTRIBUICOES_DRILL` | Nome do datasource no Benner |
 | `DISTRIB_ESCRITORIOS_ENTER` | os 4 escritórios atuais | Lista usada só para avisar de escritório novo |
 | `DISTRIB_TABLE` | `mercantil_distribuicoes_diarias` | Permite testar numa tabela sombra |
 
